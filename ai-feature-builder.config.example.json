@@ -1,0 +1,38 @@
+{
+  "prefix": "ai-fb-",
+  "agents": ["claude"],
+
+  "paths": {
+    "spec_dir": "docs/aifb"
+  },
+  "//git.commit_generated": "Optional (default false). false = the installer keeps a managed block in the target's .gitignore that excludes every builder-managed path (generated .claude/+.cursor/ files, the .ai-feature-builder/ ledger, and this ai-feature-builder.config.json) — treat them as per-checkout, like .env, and regenerate with aifb.sh. Set true to drop the block and commit the generated files instead.",
+  "git": {
+    "base_branch": "main",
+    "commit_generated": false
+  },
+  "trello": {
+    "board": "MY-BOARD-NAME",
+    "prefix": "MY-CARD-PREFIX"
+  },
+
+  "//scopes": "Optional. Named scopes for the inspect skill: map a scope name to a path or glob. 'all' and any literal path always resolve without being listed here. Edit or delete freely.",
+  "scopes": {
+    "api": "src/api",
+    "ui": "src/ui"
+  },
+
+  "//pack:clean-architecture": "The keys below are consumed ONLY by the opt-in 'clean-architecture' example pack (aifb.sh add <group> --pack clean-architecture). A core-only install never needs them. To install that pack, merge these keys into top-level 'paths', 'api', and 'verify' objects.",
+  "paths_pack_clean_architecture": {
+    "backend_src": "src/backend",
+    "frontend_src": "src/frontend"
+  },
+  "api_pack_clean_architecture": {
+    "prefix": "/api"
+  },
+
+  "//verify": "Optional. Used only by scripts/run-spec.sh's final test stage, which runs only when paths.backend_src is set. port = health-probe port; server_cmd = command that boots the backend from backend_src (default: 'python run.py', preferring backend_src/.venv). The suite itself is pytest-shaped (tests/ + tests/unit).",
+  "verify_pack_clean_architecture": {
+    "port": 8000,
+    "server_cmd": "python run.py"
+  }
+}

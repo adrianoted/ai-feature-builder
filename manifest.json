@@ -1,0 +1,27 @@
+{
+  "$schema": "./manifest.schema.json",
+  "version": 2,
+  "description": "AI Feature Builder core manifest — architecture-agnostic feature-building skills and scripts. Groups map to member item ids; items map holds per-id metadata. Ids are neutral base names (no project prefix). Items of type 'script' are copied verbatim into <target>/scripts/ai-feature-builder/ (no generation, no agents key); they read ai-feature-builder.config.json at run time. Pattern-specific packs (e.g. Clean Architecture) live under examples/<name>/manifest.json and are installed with `add … --pack <name>`.",
+  "groups": {
+    "dev-helpers": ["explain", "inspect", "update-docs", "qa-platform"],
+    "git": ["commit", "merge-request"],
+    "spec-workflow": ["analysis", "spec", "implement", "cleanup", "run-spec", "junit-to-md"],
+    "trello": ["trello-card", "trello-archive"]
+  },
+  "items": {
+    "explain": { "type": "skill", "src": "src/skills/explain/skill.md", "agents": ["claude", "cursor"] },
+    "inspect": { "type": "skill", "src": "src/skills/inspect/skill.md", "agents": ["claude", "cursor"] },
+    "update-docs": { "type": "skill", "src": "src/skills/update-docs/skill.md", "agents": ["claude", "cursor"] },
+    "qa-platform": { "type": "skill", "src": "src/skills/qa-platform/skill.md", "agents": ["claude", "cursor"] },
+    "commit": { "type": "skill", "src": "src/skills/commit/skill.md", "agents": ["claude", "cursor"] },
+    "merge-request": { "type": "skill", "src": "src/skills/merge-request/skill.md", "agents": ["claude", "cursor"] },
+    "analysis": { "type": "skill", "src": "src/skills/analysis/skill.md", "agents": ["claude", "cursor"] },
+    "spec": { "type": "skill", "src": "src/skills/spec/skill.md", "agents": ["claude", "cursor"] },
+    "implement": { "type": "skill", "src": "src/skills/implement/skill.md", "agents": ["claude", "cursor"] },
+    "cleanup": { "type": "skill", "src": "src/skills/cleanup/skill.md", "agents": ["claude", "cursor"] },
+    "run-spec": { "type": "script", "src": "scripts/run-spec.sh" },
+    "junit-to-md": { "type": "script", "src": "scripts/junit-to-md.py" },
+    "trello-card": { "type": "skill", "src": "src/skills/trello-card/skill.md", "agents": ["claude", "cursor"] },
+    "trello-archive": { "type": "skill", "src": "src/skills/trello-archive/skill.md", "agents": ["claude", "cursor"] }
+  }
+}

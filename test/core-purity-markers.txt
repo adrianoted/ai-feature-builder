@@ -1,0 +1,21 @@
+# Clean-Architecture purity markers for the ai-feature-builder core.
+#
+# The core (src/) ships only architecture-agnostic skills and scripts. None of these
+# terms may appear in canonical core sources — they belong to pattern-specific packs
+# (examples/clean-architecture/). test/e2e.sh scans src/ against this list; any hit
+# fails the acceptance gate, proving the core stayed pattern-neutral.
+#
+# One marker per line. Blank lines and '#' comments are ignored. Each marker is matched
+# case-insensitively as a fixed-string substring (grep -iF), so CI and manual runs agree.
+
+# Clean-Arch layer names
+domain-layer
+application-layer
+infrastructure-layer
+presentation
+
+# Pack-only config placeholders — the core config omits these keys, so a core source
+# that still references one would fail generation as well as this scan.
+{{backend_src}}
+{{frontend_src}}
+{{api_prefix}}

@@ -1,0 +1,33 @@
+# ai-feature-builder banned-token list (example).
+#
+# check.sh scans directories for these tokens and fails on any hit. The entries below are
+# GENERIC EXAMPLES that demonstrate the format — replace them with your own values:
+#
+#   cp banned-tokens.example.txt banned-tokens.txt   # banned-tokens.txt is gitignored
+#
+# then list everything that must never leak into a generated skill or rule: your company
+# and product names, internal hostnames and ports, default model names, hardcoded branch
+# names, route prefixes, source roots.
+#
+# File resolution order in check.sh:
+#   1. --tokens <file>            explicit override
+#   2. $AI_FEATURE_BUILDER_BANNED_TOKENS        environment variable
+#   3. ./banned-tokens.txt        your local list (next to check.sh, gitignored)
+#   4. ./banned-tokens.example.txt  this file (fallback; pinned by CI in test/e2e.sh)
+#
+# Format — one entry per line:
+#   token         case-insensitive SUBSTRING match
+#   word:token    case-insensitive WHOLE-WORD match — use when a substring would
+#                 over-match (word:develop bans the branch name but not "Development")
+#   #             comment lines and blank lines are ignored
+
+# -- company / product names --
+acme
+acme-corp
+
+# -- internal hosts / ports --
+internal.example.com
+localhost:3000
+
+# -- hardcoded values that must be placeholders instead --
+word:develop

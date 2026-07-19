@@ -1,0 +1,44 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ai-feature-builder manifest",
+  "description": "Schema shared by the core manifest (manifest.json) and every pack manifest (examples/<name>/manifest.json). The only semantic difference between the two is outside the schema: pack item `src` paths resolve against the pack root instead of the builder root.",
+  "type": "object",
+  "required": ["version", "groups", "items"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "type": "integer", "minimum": 1 },
+    "description": { "type": "string" },
+    "groups": {
+      "type": "object",
+      "description": "Group id -> list of member item ids. Every referenced id must exist in `items`.",
+      "additionalProperties": {
+        "type": "array",
+        "items": { "type": "string", "minLength": 1 },
+        "minItems": 1
+      }
+    },
+    "items": {
+      "type": "object",
+      "description": "Item id -> source descriptor. Ids are neutral base names (no project prefix).",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["type", "src"],
+        "additionalProperties": false,
+        "properties": {
+          "type": { "enum": ["skill", "rule", "script"] },
+          "src": { "type": "string", "minLength": 1 },
+          "agents": {
+            "type": "array",
+            "items": { "enum": ["claude", "cursor", "generic"] },
+            "minItems": 1,
+            "uniqueItems": true
+          }
+        },
+        "if": { "properties": { "type": { "const": "script" } } },
+        "then": { "not": { "required": ["agents"] } },
+        "else": { "required": ["agents"] }
+      }
+    }
+  }
+}

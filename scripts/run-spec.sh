@@ -1,0 +1,1299 @@
+#!/usr/bin/env bash
+#
+# run-spec.sh — orchestrate the tasks of a spec by launching one fresh
+# headless session per task. Sequential by default; parallel via worktrees.
+#
+# Usage:
+#   scripts/run-spec.sh <feature-or-spec-file> [--base <branch>] [--preview]
+#                       [--parallel [N]] [--budget <usd>] [--timeout <secs>] [--follow]
+#                       [--retry-failed]
+#
+#   <feature-or-spec-file>  Feature name as it appears in the spec dir's INDEX.md
+#                           (e.g. "Spec-Driven Task Orchestration" or its slug
+#                           "spec-driven-task-orchestration"), OR a path to the
+#                           feature's spec file / folder.
+#   --base <branch>         Base branch to branch off (default: git.base_branch
+#                           from ai-feature-builder.config.json). Never modified.
+#   --preview               Print the planned schedule (waves, task→model) and exit.
+#                           No git operations, no status writes, no sessions.
+#                           (alias: --dry-run)
+#   --parallel [N]          Run independent tasks concurrently (default N=2), one git
+#                           worktree per task. Tasks whose **Files**: overlap are
+#                           serialized. Old-format features ignore this (stay sequential).
+#   --budget <usd>          Per-session spend cap → claude --max-budget-usd.
+#   --timeout <secs>        Per-session wall-clock cap → timeout/gtimeout wrapper.
+#   --follow                Mirror the live agent stream into THIS terminal too
+#                           (sequential only — parallel would interleave). Default:
+#                           the stream goes to the per-task log file only, watch it
+#                           with `tail -f` from another terminal. Readable view when
+#                           `jq` is present; raw stream-json otherwise.
+#   --retry-failed          On resume, reset every ❌ FAILED task back to TODO so it
+#                           re-runs. Without it: an interactive terminal asks per
+#                           failed task; a non-interactive run leaves them FAILED.
+#
+# Source of truth for scheduling is INDEX.md (status, deps, model, thinking,
+# effort). Per-task **Files**: lines (from the spec doc) feed the scope check
+# and the parallel file-overlap gate.
+#
+# Each session streams live to logs/run-spec-<spec>/task-<N>.log (stream-json);
+# `tail -f` it from another terminal to watch the agent work in real time.
+#
+# Constraints: bash + git only. The final claude -p result object (last
+# stream-json event) is parsed with grep, never jq. Headless runs use
+# --dangerously-skip-permissions on the feature branch (sequential) or a
+# per-task worktree (parallel); base is never touched.
+
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+# ---- config (ai-feature-builder.config.json) + project root ------------------------------
+# Every project-specific value (source roots, spec dir, base branch, api prefix,
+# skill prefix, Trello board/prefix) is read once here from ai-feature-builder.config.json via
+# node — no jq dependency, node is already required by the builder. A missing file
+# or key aborts before any git work.
+#
+# ROOT is the project repo root — every git operation, the INDEX.md lookup and
+# the logs dir anchor to it. It is defined as the directory holding
+# ai-feature-builder.config.json: AI_FEATURE_BUILDER_CONFIG overrides explicitly; otherwise walk up from the
+# script's own directory. That covers both layouts — builder-resident
+# (scripts/run-spec.sh, config at the builder root) and installed
+# (<target>/scripts/ai-feature-builder/run-spec.sh, config at the target root).
+if [ -n "${AI_FEATURE_BUILDER_CONFIG:-}" ]; then
+  [ -f "$AI_FEATURE_BUILDER_CONFIG" ] || { echo "error: ai-feature-builder.config.json not found: $AI_FEATURE_BUILDER_CONFIG (run aifb.sh init)" >&2; exit 1; }
+  CONFIG_FILE="$AI_FEATURE_BUILDER_CONFIG"
+  ROOT="$(cd "$(dirname "$AI_FEATURE_BUILDER_CONFIG")" && pwd)"
+else
+  ROOT="$SCRIPT_DIR"
+  while [ "$ROOT" != "/" ] && [ ! -f "$ROOT/ai-feature-builder.config.json" ]; do
+    ROOT="$(dirname "$ROOT")"
+  done
+  [ -f "$ROOT/ai-feature-builder.config.json" ] || { echo "error: ai-feature-builder.config.json not found walking up from $SCRIPT_DIR (run aifb.sh init, or set AI_FEATURE_BUILDER_CONFIG)" >&2; exit 1; }
+  CONFIG_FILE="$ROOT/ai-feature-builder.config.json"
+fi
+
+load_config() {
+  node -e '
+const fs = require("fs");
+const cfg = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+const get = (p) => p.split(".").reduce((o, k) => (o == null ? undefined : o[k]), cfg);
+// Core keys — always required (agnostic; every builder project has them).
+const need = {
+  PREFIX: "prefix",
+  SPEC_DIR: "paths.spec_dir",
+  BASE_BRANCH: "git.base_branch",
+  TRELLO_BOARD: "trello.board",
+  TRELLO_PREFIX: "trello.prefix",
+};
+// Pack-only keys — optional. Absent config resolves to "" and the stack-specific
+// stages that consume them skip with a logged notice (a core-only project runs
+// the full flow without ever setting these).
+const opt = {
+  BACKEND_SRC: "paths.backend_src",
+  FRONTEND_SRC: "paths.frontend_src",
+  API_PREFIX: "api.prefix",
+  VERIFY_PORT: "verify.port",
+  VERIFY_SERVER_CMD: "verify.server_cmd",
+};
+let out = "";
+for (const [name, key] of Object.entries(need)) {
+  const v = get(key);
+  if (v == null) { console.error("ai-feature-builder.config.json: missing key " + key); process.exit(3); }
+  out += name + "=" + JSON.stringify(String(v)) + "\n";
+}
+for (const [name, key] of Object.entries(opt)) {
+  const v = get(key);
+  out += name + "=" + JSON.stringify(v == null ? "" : String(v)) + "\n";
+}
+process.stdout.write(out);
+' "$CONFIG_FILE"
+}
+
+_cfg="$(load_config)" || { echo "error: could not read ai-feature-builder.config.json ($CONFIG_FILE)" >&2; exit 1; }
+eval "$_cfg"; unset _cfg
+
+# Final-verify defaults (used only when paths.backend_src is set — see final_test_stage).
+VERIFY_PORT="${VERIFY_PORT:-8000}"
+
+INDEX="$ROOT/$SPEC_DIR/INDEX.md"
+
+# Status markers (single source — used for both writing and matching).
+S_TODO="🔲 TODO"
+S_INPROGRESS="🔄 IN PROGRESS"
+S_DONE="✅ DONE"
+S_FAILED="❌ FAILED"
+
+# ---- defaults --------------------------------------------------------------
+BASE="$BASE_BRANCH"
+PREVIEW=0
+PARALLEL=0
+PMAX=2
+BUDGET=""
+TIMEOUT=""
+FOLLOW=0
+RETRY_FAILED=0
+ARG=""
+WT_BASE=""
+
+usage() {
+  awk 'NR>1 && /^#/ {sub(/^# ?/,""); print; next} NR>1 {exit}' "$0"
+}
+
+prompt_feature() {
+  local features
+  mapfile -t features < <(grep '^### ' "$INDEX" | sed 's/^### //')
+  echo >&2
+  PS3="Select feature: "
+  select feature in "${features[@]}"; do
+    [ -n "$feature" ] && { printf '%s' "$feature"; break; }
+  done
+}
+
+# ---- argument parsing ------------------------------------------------------
+HAS_PARAMS=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --base)    BASE="${2:-}"; HAS_PARAMS=1; shift 2;;
+    --preview|--dry-run) PREVIEW=1; HAS_PARAMS=1; shift;;   # --dry-run kept as alias
+    --parallel)
+      PARALLEL=1; HAS_PARAMS=1
+      if [ -n "${2:-}" ] && printf '%s' "$2" | grep -Eq '^[0-9]+$'; then
+        PMAX="$2"; shift 2
+      else
+        shift
+      fi
+      ;;
+    --budget)  BUDGET="${2:-}"; HAS_PARAMS=1; shift 2;;
+    --timeout) TIMEOUT="${2:-}"; HAS_PARAMS=1; shift 2;;
+    --follow)  FOLLOW=1; HAS_PARAMS=1; shift;;
+    --retry-failed) RETRY_FAILED=1; HAS_PARAMS=1; shift;;
+    -h|--help) usage; exit 0;;
+    --*)       echo "Unknown option: $1" >&2; usage; exit 2;;
+    *)         if [ -z "$ARG" ]; then ARG="$1"; else echo "Unexpected argument: $1" >&2; exit 2; fi; shift;;
+  esac
+done
+
+[ -f "$INDEX" ] || { echo "error: INDEX not found: $INDEX" >&2; exit 1; }
+
+[ -n "$ARG" ] || ARG="$(prompt_feature)"
+[ -n "$ARG" ] || { echo "error: no feature selected" >&2; exit 2; }
+[ "$PMAX" -ge 1 ] 2>/dev/null || { echo "error: --parallel N must be >= 1" >&2; exit 2; }
+
+if [ -n "$TIMEOUT" ] && ! command -v timeout >/dev/null 2>&1 && ! command -v gtimeout >/dev/null 2>&1; then
+  echo "warning: --timeout set but neither 'timeout' nor 'gtimeout' found; sessions run unbounded" >&2
+fi
+
+# ---- helpers ---------------------------------------------------------------
+slugify() {
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed -E 's/^-+//; s/-+$//'
+}
+
+trim() { printf '%s' "$1" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//'; }
+
+# Extract a feature block from INDEX (everything after "### <heading>" up to the
+# next "## " or "### " heading).
+extract_block() {
+  awk -v h="### $1" '
+    $0==h {cap=1; next}
+    cap && /^#{2,3} / {exit}
+    cap {print}
+  ' "$INDEX"
+}
+
+# ---- resolve the requested feature -----------------------------------------
+# Derive the lookup slug from the argument (feature name, folder, or spec path).
+# Only treat ARG as a path when it actually points at an existing file/dir — a
+# feature *name* may legitimately contain '/' (e.g. "Allow/Block List"), so the
+# mere presence of '/' is NOT enough to assume a path (that misfires on names
+# selected from the interactive menu and turns "…Allow/Block List" into its
+# basename "Block List").
+if [ -e "$ARG" ] || [ -e "$ROOT/$ARG" ]; then
+  p="${ARG%/}"
+  case "$p" in *.md) p="$(dirname "$p")";; esac
+  ARG_SLUG="$(slugify "$(basename "$p")")"
+else
+  ARG_SLUG="$(slugify "$ARG")"
+fi
+
+FEATURE_HEADING=""
+FOLDER=""
+BLOCK=""
+
+while IFS= read -r hline; do
+  htext="$(trim "${hline#*### }")"
+  hslug="$(slugify "$htext")"
+  blk="$(extract_block "$htext")"
+  folder="$(printf '%s\n' "$blk" | grep -m1 '^\*\*Folder\*\*:' | sed -E 's/.*`([^`]+)`.*/\1/')"
+  fbase="$(basename "${folder%/}")"
+  fslug="$(slugify "$fbase")"
+  if [ "$ARG_SLUG" = "$hslug" ] || [ "$ARG_SLUG" = "$fslug" ]; then
+    FEATURE_HEADING="$htext"
+    FOLDER="$folder"
+    BLOCK="$blk"
+    break
+  fi
+done < <(grep '^### ' "$INDEX")
+
+[ -n "$FEATURE_HEADING" ] || { echo "error: feature '$ARG' not found in INDEX (slug '$ARG_SLUG')" >&2; exit 1; }
+[ -n "$FOLDER" ] || { echo "error: feature '$FEATURE_HEADING' has no **Folder** entry in INDEX" >&2; exit 1; }
+
+SPEC_NAME="$(basename "${FOLDER%/}")"
+FOLDER_ABS="$ROOT/${FOLDER%/}"
+# Per-task session logs (gitignored: matches `logs` + `*.log`). Live-tailable;
+# preserved by `git clean -fd` (no -x) and never staged by `git add -A`.
+LOG_DIR="$ROOT/logs/run-spec-$SPEC_NAME"
+
+# Format: multi-file (00-overview.md) vs single-file (spec-*.md).
+if printf '%s\n' "$BLOCK" | grep -q '^\*\*Overview\*\*:'; then
+  FORMAT="multi"
+else
+  FORMAT="single"
+fi
+SPEC_FILE=""
+if [ "$FORMAT" = "single" ]; then
+  SPEC_FILE="$(ls "$FOLDER_ABS"/spec-*.md 2>/dev/null | head -1)"
+fi
+
+# ---- parse the INDEX table -------------------------------------------------
+TABLE="$(printf '%s\n' "$BLOCK" | grep '^|')"
+HEADER="$(printf '%s\n' "$TABLE" | head -1)"
+if printf '%s' "$HEADER" | grep -q 'Model' && printf '%s' "$HEADER" | grep -q 'Deps'; then
+  NEWFMT=1
+else
+  NEWFMT=0
+fi
+
+# Split a markdown table row into trimmed cells, one per line.
+split_row() {
+  printf '%s\n' "$1" | awk -F'|' '{
+    for (i=2; i<NF; i++) {
+      c=$i; gsub(/^[[:space:]]+|[[:space:]]+$/,"",c); print c
+    }
+  }'
+}
+
+TASK_NUM=(); TASK_NAME=(); TASK_MODEL=(); TASK_THINKING=()
+TASK_EFFORT=(); TASK_DEPS=(); TASK_STATUS=(); STATUS_CODE=(); TASK_FILES=()
+
+status_to_code() {
+  case "$1" in
+    *DONE*)         echo "DONE";;
+    *"IN PROGRESS"*) echo "INPROGRESS";;
+    *FAILED*)       echo "FAILED";;
+    *TODO*)         echo "TODO";;
+    "—"|"")         echo "NOOP";;
+    *)              echo "TODO";;
+  esac
+}
+
+rown=0
+while IFS= read -r row; do
+  rown=$((rown + 1))
+  [ "$rown" -eq 1 ] && continue                                   # header
+  printf '%s' "$row" | grep -Eq '^\|[[:space:]:|-]+\|[[:space:]]*$' && continue  # separator
+
+  step=""; name=""; cx=""; model=""; thinking=""; effort=""; deps=""; status=""
+  ci=0
+  while IFS= read -r cell; do
+    if [ "$NEWFMT" -eq 1 ]; then
+      case "$ci" in
+        0) step="$cell";; 1) name="$cell";; 2) cx="$cell";; 3) model="$cell";;
+        4) thinking="$cell";; 5) effort="$cell";; 6) deps="$cell";; 7) status="$cell";;
+      esac
+    else
+      case "$ci" in
+        0) step="$cell";; 1) name="$cell";; 2) status="$cell";;
+      esac
+    fi
+    ci=$((ci + 1))
+  done < <(split_row "$row")
+
+  [ -n "$step" ] || continue
+
+  # Backward compat: old-format tasks → sonnet / thinking on / effort medium / no deps.
+  if [ "$NEWFMT" -eq 0 ]; then
+    model="sonnet"; thinking="on"; effort="medium"; deps="—"; cx=""
+  fi
+  case "$deps" in ""|"—") deps="";; esac
+
+  TASK_NUM+=("$step")
+  TASK_NAME+=("$name")
+  TASK_MODEL+=("$model")
+  TASK_THINKING+=("$thinking")
+  TASK_EFFORT+=("$effort")
+  TASK_DEPS+=("$deps")
+  TASK_STATUS+=("$status")
+  STATUS_CODE+=("$(status_to_code "$status")")
+  TASK_FILES+=("")
+done < <(printf '%s\n' "$TABLE")
+
+COUNT=${#TASK_NUM[@]}
+[ "$COUNT" -gt 0 ] || { echo "error: no tasks parsed for '$FEATURE_HEADING'" >&2; exit 1; }
+
+# Old-format features stay fully sequential (no metadata to schedule in parallel).
+if [ "$PARALLEL" -eq 1 ] && [ "$NEWFMT" -eq 0 ]; then
+  echo "note: '$FEATURE_HEADING' is old-format → ignoring --parallel (running sequentially)"
+  PARALLEL=0
+fi
+
+# ---- parse **Files**: per task ---------------------------------------------
+files_single() {
+  awk -v num="$1" '
+    $0 ~ ("^### Task " num "([^0-9]|$)") {insec=1; next}
+    insec && /^### Task / {insec=0}
+    insec && /^\*\*Files\*\*:/ { sub(/^\*\*Files\*\*:[[:space:]]*/,""); print; exit }
+  ' "$SPEC_FILE"
+}
+
+files_multi() {
+  local num10 padded tf
+  num10=$((10#$1))
+  padded="$(printf '%02d' "$num10")"
+  tf="$(ls "$FOLDER_ABS"/${padded}-*.md 2>/dev/null | head -1)"
+  [ -n "$tf" ] && [ -f "$tf" ] || return 0
+  awk '/^\*\*Files\*\*:/ { sub(/^\*\*Files\*\*:[[:space:]]*/,""); print; exit }' "$tf"
+}
+
+i=0
+while [ "$i" -lt "$COUNT" ]; do
+  num="${TASK_NUM[$i]}"
+  if [ "$FORMAT" = "single" ] && [ -n "$SPEC_FILE" ]; then
+    TASK_FILES[$i]="$(trim "$(files_single "$num")")"
+  else
+    TASK_FILES[$i]="$(trim "$(files_multi "$num")")"
+  fi
+  i=$((i + 1))
+done
+
+# ---- task lookups ----------------------------------------------------------
+idx_of_num() {
+  local n="$1" j=0
+  while [ "$j" -lt "$COUNT" ]; do
+    [ "${TASK_NUM[$j]}" = "$n" ] && { echo "$j"; return 0; }
+    j=$((j + 1))
+  done
+  echo "-1"
+}
+
+deps_list() {
+  case "$1" in ""|"—") return 0;; esac
+  printf '%s' "$1" | tr ',' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | grep -v '^$'
+}
+
+# Compute optimal PMAX: max number of TODO tasks runnable in any single dep wave.
+suggest_pmax() {
+  local placed=" " remaining="" i max_wave=0
+  for i in $(seq 0 $((COUNT - 1))); do
+    [ "${STATUS_CODE[$i]}" = "TODO" ] && remaining="$remaining $i"
+  done
+  while [ -n "$(echo "$remaining" | tr -d ' ')" ]; do
+    local wave="" still="" ok d wcount=0
+    for i in $remaining; do
+      ok=1
+      while IFS= read -r d; do
+        [ -n "$d" ] || continue
+        case " $placed " in *" $d "*) ;; *) ok=0;; esac
+      done < <(deps_list "${TASK_DEPS[$i]}")
+      [ "$ok" -eq 1 ] && wave="$wave $i" || still="$still $i"
+    done
+    for i in $wave; do wcount=$((wcount + 1)); placed="$placed${TASK_NUM[$i]} "; done
+    [ "$wcount" -gt "$max_wave" ] && max_wave=$wcount
+    remaining="$still"
+    [ "$wcount" -eq 0 ] && break
+  done
+  echo "$max_wave"
+}
+
+prompt_parameters() {
+  local answer
+
+  echo
+  echo "=== Run options ==="
+  echo
+
+  read -p "Preview only (print schedule and exit)? (y/n): " answer
+  [ "$answer" = "y" ] && PREVIEW=1
+
+  read -p "Run in parallel? (y/n): " answer
+  if [ "$answer" = "y" ]; then
+    PARALLEL=1
+    local suggested; suggested="$(suggest_pmax)"
+    [ "$suggested" -lt 1 ] && suggested=2
+    read -p "  Max concurrent tasks [suggested: $suggested]: " pmax
+    if [ -n "$pmax" ] && printf '%s' "$pmax" | grep -Eq '^[0-9]+$'; then
+      PMAX="$pmax"
+    else
+      PMAX="$suggested"
+    fi
+    echo "  Using PMAX=$PMAX"
+  fi
+
+  read -p "Budget cap per session in USD? (leave blank = none): " answer
+  [ -n "$answer" ] && BUDGET="$answer"
+
+  read -p "Timeout per session in seconds? (leave blank = none): " answer
+  [ -n "$answer" ] && TIMEOUT="$answer"
+
+  [ "$PARALLEL" -eq 0 ] && {
+    read -p "Mirror live stream to terminal (--follow)? (y/n): " answer
+    [ "$answer" = "y" ] && FOLLOW=1
+  }
+
+  echo
+}
+
+# All deps of task index $1 are satisfied (DONE or NOOP)?
+deps_done() {
+  local d j code
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    j="$(idx_of_num "$d")"
+    [ "$j" -lt 0 ] && continue                # unknown dep → ignore
+    code="${STATUS_CODE[$j]}"
+    [ "$code" = "DONE" ] || [ "$code" = "NOOP" ] || return 1
+  done < <(deps_list "${TASK_DEPS[$1]}")
+  return 0
+}
+
+# Do tasks at index $1 and $2 share any declared **Files**: path?
+# Unknown (empty) Files on either side → treat as overlapping (serialize, safe default).
+files_overlap() {
+  local fa fb oldifs
+  [ -n "${TASK_FILES[$1]}" ] && [ -n "${TASK_FILES[$2]}" ] || return 0
+  oldifs="$IFS"; IFS=','
+  for fa in ${TASK_FILES[$1]}; do
+    fa="$(trim "$fa")"; [ -n "$fa" ] || continue
+    for fb in ${TASK_FILES[$2]}; do
+      fb="$(trim "$fb")"; [ -n "$fb" ] || continue
+      if [ "$fa" = "$fb" ]; then IFS="$oldifs"; return 0; fi
+    done
+  done
+  IFS="$oldifs"
+  return 1
+}
+
+# Echo (one per line) the changed paths NOT in the task's declared **Files**:.
+undeclared_files() {
+  local declared="$1" changed="$2" path hit oldifs f
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    hit=0
+    oldifs="$IFS"; IFS=','
+    for f in $declared; do
+      [ "$(trim "$f")" = "$path" ] && hit=1
+    done
+    IFS="$oldifs"
+    [ "$hit" -eq 0 ] && echo "$path"
+  done < <(printf '%s\n' "$changed")
+}
+
+# ---- status writers (awk/sed) ----------------------------------------------
+set_index_status() {
+  local num="$1" st="$2" tmp
+  tmp="$(mktemp)"
+  awk -v h="### $FEATURE_HEADING" -v num="$num" -v st="$st" '
+    $0==h { inblk=1; print; next }
+    inblk && /^#{2,3} / { inblk=0 }
+    inblk && /^\|/ {
+      n=split($0, a, "|")
+      c=a[2]; gsub(/^[[:space:]]+|[[:space:]]+$/,"",c)
+      if (c==num && n>=3) {
+        a[n-1]=" " st " "
+        out=a[1]
+        for (k=2; k<=n; k++) out=out "|" a[k]
+        print out; next
+      }
+    }
+    { print }
+  ' "$INDEX" > "$tmp" && mv "$tmp" "$INDEX"
+}
+
+set_spec_status() {
+  local num="$1" st="$2" tmp tf
+  if [ "$FORMAT" = "single" ] && [ -n "$SPEC_FILE" ]; then
+    tmp="$(mktemp)"
+    awk -v num="$num" -v st="$st" '
+      $0 ~ ("^### Task " num "([^0-9]|$)") { insec=1; print; next }
+      insec && /^### Task / { insec=0 }
+      insec && /^\*\*Status\*\*:/ && !done { print "**Status**: " st; done=1; next }
+      { print }
+    ' "$SPEC_FILE" > "$tmp" && mv "$tmp" "$SPEC_FILE"
+  else
+    local num10 padded
+    num10=$((10#$num)); padded="$(printf '%02d' "$num10")"
+    tf="$(ls "$FOLDER_ABS"/${padded}-*.md 2>/dev/null | head -1)"
+    [ -n "$tf" ] && [ -f "$tf" ] || return 0
+    tmp="$(mktemp)"
+    awk -v st="$st" '
+      /^\*\*Status\*\*:/ && !done { print "**Status**: " st; done=1; next }
+      { print }
+    ' "$tf" > "$tmp" && mv "$tmp" "$tf"
+  fi
+}
+
+# No-op: status edits (INDEX.md, spec) are left as uncommitted working-tree changes.
+# The user commits manually when ready.
+commit_status() { :; }
+
+# ---- schedule (preview) ----------------------------------------------------
+print_header() {
+  echo "Feature : $FEATURE_HEADING"
+  echo "Spec    : $SPEC_NAME  (${FORMAT}-file, $([ "$NEWFMT" -eq 1 ] && echo new || echo old)-format)"
+  echo "Folder  : $FOLDER"
+  echo "Base    : $BASE      Feature branch: feature/$SPEC_NAME"
+  [ "$PARALLEL" -eq 1 ] && echo "Mode    : parallel (max $PMAX concurrent)" || echo "Mode    : sequential"
+  echo
+  echo "Tasks:"
+  local i
+  for i in $(seq 0 $((COUNT - 1))); do
+    printf "  %-3s %-44s model=%-7s effort=%-7s deps=%-8s status=%s\n" \
+      "${TASK_NUM[$i]}" "${TASK_NAME[$i]}" "${TASK_MODEL[$i]}" \
+      "${TASK_EFFORT[$i]:-—}" "${TASK_DEPS[$i]:-—}" "${TASK_STATUS[$i]}"
+  done
+  echo
+}
+
+# Echo dep-waves: one line per wave, each a space-separated list of task indices.
+compute_dep_waves() {
+  local placed=" " remaining="" i
+  for i in $(seq 0 $((COUNT - 1))); do remaining="$remaining $i"; done
+  while [ -n "$(echo "$remaining" | tr -d ' ')" ]; do
+    local wave="" still="" ok d
+    for i in $remaining; do
+      ok=1
+      while IFS= read -r d; do
+        [ -n "$d" ] || continue
+        case " $placed " in *" $d "*) ;; *) ok=0;; esac
+      done < <(deps_list "${TASK_DEPS[$i]}")
+      if [ "$ok" -eq 1 ]; then wave="$wave $i"; else still="$still $i"; fi
+    done
+    if [ -z "$(echo "$wave" | tr -d ' ')" ]; then
+      echo "error: unsatisfiable dependencies among:${remaining}" >&2
+      return 1
+    fi
+    for i in $wave; do placed="$placed${TASK_NUM[$i]} "; done
+    echo "$wave"
+    remaining="$still"
+  done
+}
+
+# Split a dep-wave (space-separated indices) into execution sub-waves honoring the
+# file-overlap gate and the PMAX concurrency cap. Echo one sub-wave per line.
+split_subwaves() {
+  local pending="$1" sub rest i j ok count
+  while [ -n "$(echo "$pending" | tr -d ' ')" ]; do
+    sub=""; rest=""; count=0
+    for i in $pending; do
+      if [ "$count" -ge "$PMAX" ]; then rest="$rest $i"; continue; fi
+      ok=1
+      for j in $sub; do files_overlap "$i" "$j" && { ok=0; break; }; done
+      if [ "$ok" -eq 1 ]; then sub="$sub $i"; count=$((count + 1)); else rest="$rest $i"; fi
+    done
+    echo "$sub"
+    pending="$rest"
+  done
+}
+
+render_wave() {
+  local wave_no="$1" indices="$2" line="" nums="" i
+  for i in $indices; do
+    line="$line${line:+, }${TASK_NUM[$i]}[${TASK_MODEL[$i]}]"
+    nums="$nums${nums:+,}${TASK_NUM[$i]}"
+  done
+  printf "  Wave %s: %s\n" "$wave_no" "$line"
+  COMPACT="$COMPACT${COMPACT:+ → }{$nums}"
+}
+
+print_schedule() {
+  print_header
+  if [ "$NEWFMT" -eq 0 ]; then
+    echo "Schedule (old format → fully sequential, model sonnet):"
+    local seq_line="" i
+    for i in $(seq 0 $((COUNT - 1))); do
+      printf "  Wave %s: task %s — %s [sonnet]\n" "$((i + 1))" "${TASK_NUM[$i]}" "${TASK_NAME[$i]}"
+      seq_line="$seq_line${seq_line:+ → }${TASK_NUM[$i]}"
+    done
+    echo
+    echo "Sequential: $seq_line"
+    return 0
+  fi
+
+  local waves
+  waves="$(compute_dep_waves)" || { echo "  error: unsatisfiable dependencies" >&2; return 1; }
+
+  if [ "$PARALLEL" -eq 1 ]; then
+    echo "Schedule (parallel: max $PMAX concurrent, file-overlap serialized):"
+  else
+    echo "Schedule (parallel-capable waves by deps):"
+  fi
+
+  COMPACT=""
+  local wave_no=0 wline sub
+  while IFS= read -r wline; do
+    [ -n "$(echo "$wline" | tr -d ' ')" ] || continue
+    if [ "$PARALLEL" -eq 1 ]; then
+      while IFS= read -r sub; do
+        [ -n "$(echo "$sub" | tr -d ' ')" ] || continue
+        wave_no=$((wave_no + 1))
+        render_wave "$wave_no" "$sub"
+      done < <(split_subwaves "$wline")
+    else
+      wave_no=$((wave_no + 1))
+      render_wave "$wave_no" "$wline"
+    fi
+  done <<EOF
+$waves
+EOF
+  echo
+  echo "Waves: $COMPACT"
+}
+
+# ---- git -------------------------------------------------------------------
+git_preamble() {
+  local branch="feature/$SPEC_NAME"
+  echo "git: fetch"
+  git -C "$ROOT" fetch --quiet || true
+  if git -C "$ROOT" show-ref --verify --quiet "refs/heads/$branch"; then
+    echo "git: feature branch '$branch' exists → checkout (resume)"
+    git -C "$ROOT" checkout --quiet "$branch" || { echo "error: cannot checkout $branch" >&2; exit 1; }
+  else
+    echo "git: creating '$branch' off '$BASE'"
+    git -C "$ROOT" checkout --quiet "$BASE" || { echo "error: cannot checkout base '$BASE'" >&2; exit 1; }
+    git -C "$ROOT" pull --ff-only --quiet || true
+    git -C "$ROOT" checkout --quiet -b "$branch" || { echo "error: cannot create $branch" >&2; exit 1; }
+  fi
+}
+
+# Remove a leftover worktree + branch for task $1 (parallel resume cleanup).
+remove_task_worktree() {
+  local num="$1" br="task/$SPEC_NAME-$num" wt
+  wt="$(git -C "$ROOT" worktree list --porcelain 2>/dev/null | awk -v b="refs/heads/$br" '
+    /^worktree /{w=substr($0,10)} $1=="branch" && $2==b {print w}')"
+  [ -n "$wt" ] && git -C "$ROOT" worktree remove --force "$wt" 2>/dev/null
+  git -C "$ROOT" worktree prune 2>/dev/null
+  git -C "$ROOT" show-ref --verify --quiet "refs/heads/$br" && git -C "$ROOT" branch -D "$br" >/dev/null 2>&1
+  return 0
+}
+
+reset_in_progress() {
+  local i changed=0
+  for i in $(seq 0 $((COUNT - 1))); do
+    if [ "${STATUS_CODE[$i]}" = "INPROGRESS" ]; then
+      echo "reset: leftover IN PROGRESS task ${TASK_NUM[$i]} → TODO"
+      remove_task_worktree "${TASK_NUM[$i]}"      # drop any orphaned parallel worktree/branch
+      set_index_status "${TASK_NUM[$i]}" "$S_TODO"
+      set_spec_status "${TASK_NUM[$i]}" "$S_TODO"
+      STATUS_CODE[$i]="TODO"
+      changed=1
+    fi
+  done
+  if [ "$changed" -eq 1 ]; then
+    : # status files already updated by set_index_status / set_spec_status above
+  fi
+}
+
+# Resume policy for ❌ FAILED tasks. --retry-failed resets them all to TODO; an
+# interactive terminal asks per task; a non-interactive run leaves them FAILED
+# (their dependents stay BLOCKED). Edits from the prior failed run are kept.
+retry_failed_tasks() {
+  local i ans do_retry
+  for i in $(seq 0 $((COUNT - 1))); do
+    [ "${STATUS_CODE[$i]}" = "FAILED" ] || continue
+    do_retry=0
+    if [ "$RETRY_FAILED" -eq 1 ]; then
+      do_retry=1
+    elif [ -t 0 ]; then
+      read -p "  Task ${TASK_NUM[$i]} (${TASK_NAME[$i]}) is FAILED — re-run it? (y/n): " ans
+      [ "$ans" = "y" ] && do_retry=1
+    fi
+    if [ "$do_retry" -eq 1 ]; then
+      echo "  retry: task ${TASK_NUM[$i]} → TODO"
+      set_index_status "${TASK_NUM[$i]}" "$S_TODO"
+      set_spec_status "${TASK_NUM[$i]}" "$S_TODO"
+      STATUS_CODE[$i]="TODO"
+    else
+      echo "  keep:  task ${TASK_NUM[$i]} stays FAILED (dependents blocked)"
+    fi
+  done
+}
+
+# ---- headless session ------------------------------------------------------
+# Display-only consumer for the live stream (used as a `tee` side branch via
+# process substitution). With --follow in sequential mode and a writable
+# controlling terminal, it mirrors a readable view (assistant text, tool names,
+# final result) into the terminal — falling back to the raw stream when `jq` is
+# absent. Otherwise it silently discards. It never writes to stdout, so the
+# caller's result parsing (grep on the captured stdout) is unaffected.
+mirror_consume() {
+  if [ "$FOLLOW" -eq 1 ] && [ "$PARALLEL" -eq 0 ] && { : >/dev/tty; } 2>/dev/null; then
+    if command -v jq >/dev/null 2>&1; then
+      # -R + fromjson? tolerates any non-JSON line (e.g. stray stderr) without aborting.
+      jq -rR --unbuffered 'fromjson? | (
+        if .type=="assistant" then
+          (.message.content[]? | if .type=="text" then .text
+                                 elif .type=="tool_use" then "⚙ " + .name
+                                 else empty end)
+        elif .type=="result" then "✅ " + .subtype
+        else empty end)' 2>/dev/null >/dev/tty
+    else
+      cat >/dev/tty
+    fi
+  else
+    cat >/dev/null
+  fi
+}
+
+# Run the task's headless session in directory $1. Writes output to logfile; returns claude's rc.
+# Output is NOT echoed to stdout — callers read the logfile for result parsing.
+launch_session() {
+  local dir="$1" num="$2" model="$3" effort="$4" thinking="$5"
+  local logfile="$LOG_DIR/task-$num.log"
+  local cmd=(claude -p --model "$model")
+  # Thinking is realized purely through --effort: on + sonnet/opus → pass it;
+  # off or haiku → omit it entirely.
+  if [ "$thinking" = "on" ] && { [ "$model" = "sonnet" ] || [ "$model" = "opus" ]; } \
+     && [ -n "$effort" ] && [ "$effort" != "—" ]; then
+    cmd+=(--effort "$effort")
+  fi
+  [ -n "$BUDGET" ] && cmd+=(--max-budget-usd "$BUDGET")
+  # stream-json emits events live so `tail -f $logfile` shows real-time progress.
+  # tee stdout goes to /dev/null; callers read the logfile directly — avoids the
+  # $() command-substitution buffering race that plagued parallel workers.
+  cmd+=(--output-format stream-json --verbose --dangerously-skip-permissions \
+        "/${PREFIX}implement $SPEC_NAME --task $num --orchestrated")
+
+  local runner=()
+  if [ -n "$TIMEOUT" ]; then
+    if command -v timeout >/dev/null 2>&1; then runner=(timeout "$TIMEOUT")
+    elif command -v gtimeout >/dev/null 2>&1; then runner=(gtimeout "$TIMEOUT"); fi
+  fi
+
+  # `tee` writes to the log file; stdout is discarded. `>(mirror_consume)` handles
+  # --follow output to the terminal. `set -o pipefail` propagates claude's exit
+  # code (e.g. 124 on timeout) through the pipeline.
+  if [ "${#runner[@]}" -gt 0 ]; then
+    ( cd "$dir" && set -o pipefail && "${runner[@]}" "${cmd[@]}" 2>&1 | tee "$logfile" >(mirror_consume) >/dev/null )
+  else
+    ( cd "$dir" && set -o pipefail && "${cmd[@]}" 2>&1 | tee "$logfile" >(mirror_consume) >/dev/null )
+  fi
+}
+
+# Success detection. Primary = the --output-format stream-json result event in the logfile;
+# exit code alone is NOT sufficient. The TASK_RESULT: sentinel is a secondary cross-check.
+# rc 124 = timeout kill.
+session_succeeded() {
+  local logfile="$1" rc="$2"
+  [ "$rc" -eq 0 ] || return 1
+  [ -f "$logfile" ] || return 1
+  grep -Eq '"is_error"[[:space:]]*:[[:space:]]*false' "$logfile" || return 1
+  grep -Eq '"subtype"[[:space:]]*:[[:space:]]*"success"' "$logfile" || return 1
+  # Only check TASK_RESULT sentinel in actual text output (type:"text"), not in
+  # thinking blocks (type:"thinking") which quote the skill instructions verbatim
+  # and may contain the string "TASK_RESULT: FAILED" as part of the quoted rule.
+  if command -v jq &>/dev/null; then
+    jq -r 'select(.type == "assistant") | .message.content[]? | select(.type == "text") | .text' \
+      "$logfile" 2>/dev/null | grep -q 'TASK_RESULT: FAILED' && return 1
+  else
+    grep -q 'TASK_RESULT: FAILED' "$logfile" && return 1
+  fi
+  return 0
+}
+
+# ---- test gate -------------------------------------------------------------
+SCOPE_WARN=""
+
+backend_pytest() {
+  local files="$1" dir="${2:-$ROOT}" targets="" f oldifs PY
+  oldifs="$IFS"; IFS=','
+  for f in $files; do
+    f="$(trim "$f")"
+    case "$f" in *test*.py) targets="$targets ${f#$BACKEND_SRC/}";; esac
+  done
+  IFS="$oldifs"
+  if [ -x "$dir/$BACKEND_SRC/.venv/bin/python" ]; then
+    PY="$dir/$BACKEND_SRC/.venv/bin/python -m pytest"
+  else
+    PY="pytest"
+  fi
+  if [ -n "$targets" ]; then
+    ( cd "$dir/$BACKEND_SRC" && $PY -q $targets >/dev/null 2>&1 )
+  else
+    # Unit suite only — integration tests need a live server and always fail
+    # headless. Matches the scope the implement skill runs (tests/unit/).
+    ( cd "$dir/$BACKEND_SRC" && $PY -q tests/unit >/dev/null 2>&1 )
+  fi
+}
+
+test_gate() {
+  local files="$1" changed="$2" dir="${3:-$ROOT}" backend=0 frontend=0 rc=0
+  # Stack-specific gates only run when their source root is configured. A core-only
+  # project (no paths.backend_src / paths.frontend_src) has no per-task test gate.
+  [ -n "$BACKEND_SRC" ] && printf '%s\n' "$changed" | grep -q "^$BACKEND_SRC/" && backend=1
+  [ -n "$FRONTEND_SRC" ] && printf '%s\n' "$changed" | grep -q "^$FRONTEND_SRC/" && frontend=1
+  if [ "$backend" -eq 0 ] && [ "$frontend" -eq 0 ]; then
+    if [ -z "$BACKEND_SRC" ] && [ -z "$FRONTEND_SRC" ]; then
+      echo "  test gate: no stack test config (paths.backend_src / paths.frontend_src unset) — skipped"
+    else
+      echo "  test gate: none (no backend/frontend changes) — skipped"
+    fi
+    return 0
+  fi
+  if [ "$backend" -eq 1 ]; then
+    echo "  test gate: pytest (backend)"
+    backend_pytest "$files" "$dir" || rc=1
+  fi
+  if [ "$frontend" -eq 1 ]; then
+    echo "  test gate: npx vitest run (frontend)"
+    ( cd "$dir/$FRONTEND_SRC" && npx vitest run >/dev/null 2>&1 ) || rc=1
+  fi
+  return $rc
+}
+
+# Compare changed files vs the task's declared **Files**: (sequential = warn only).
+scope_check() {
+  local num="$1" declared="$2" changed="$3" path
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    echo "  scope warning: task $num touched undeclared file '$path'"
+    SCOPE_WARN="$SCOPE_WARN  task $num: $path"$'\n'
+  done < <(undeclared_files "$declared" "$changed")
+}
+
+changed_files() {
+  local dir="${1:-$ROOT}"
+  git -C "$dir" status --porcelain | sed -E 's/^...//; s/^.* -> //'
+}
+
+# ---- sequential execution --------------------------------------------------
+run_task() {
+  local i="$1"
+  local num="${TASK_NUM[$i]}" name="${TASK_NAME[$i]}" model="${TASK_MODEL[$i]}"
+  local effort="${TASK_EFFORT[$i]}" thinking="${TASK_THINKING[$i]}" files="${TASK_FILES[$i]}"
+
+  echo
+  echo "▶ Task $num — $name  [model=$model effort=${effort:-—} thinking=$thinking]"
+  echo "  log: $LOG_DIR/task-$num.log  (tail -f to watch)"
+
+  set_index_status "$num" "$S_INPROGRESS"
+  set_spec_status "$num" "$S_INPROGRESS"
+  STATUS_CODE[$i]="INPROGRESS"
+
+  local rc
+  launch_session "$ROOT" "$num" "$model" "$effort" "$thinking"; rc=$?
+
+  if session_succeeded "$LOG_DIR/task-$num.log" "$rc"; then
+    local changed; changed="$(changed_files)"
+    scope_check "$num" "$files" "$changed"      # sequential → warn only
+    if test_gate "$files" "$changed"; then
+      set_index_status "$num" "$S_DONE"
+      set_spec_status "$num" "$S_DONE"
+      STATUS_CODE[$i]="DONE"
+      echo "  ✅ DONE — changes in working tree (commit manually)"
+      return 0
+    fi
+    echo "  ❌ test gate failed"
+  else
+    [ "$rc" -eq 124 ] && echo "  ❌ session timed out (rc=124)" || echo "  ❌ session failed (rc=$rc)"
+  fi
+
+  # Failure path: KEEP the partial edits in the working tree. The orchestrator no
+  # longer commits, so a reset --hard / clean here would throw away real, fixable
+  # work. Record FAILED in the status files; the user inspects and fixes manually.
+  set_index_status "$num" "$S_FAILED"
+  set_spec_status "$num" "$S_FAILED"
+  STATUS_CODE[$i]="FAILED"
+  echo "  ↳ partial edits kept in working tree — inspect with: git status / git diff"
+  return 1
+}
+
+run_loop() {
+  while true; do
+    local picked=-1 i
+    for i in $(seq 0 $((COUNT - 1))); do
+      if [ "${STATUS_CODE[$i]}" = "TODO" ] && deps_done "$i"; then picked=$i; break; fi
+    done
+    [ "$picked" -lt 0 ] && break
+    run_task "$picked" || true
+  done
+}
+
+# ---- parallel execution ----------------------------------------------------
+RUN_PID=(); WT=(); RES=()
+
+cleanup_worktrees() {
+  [ -n "$WT_BASE" ] || return 0
+  rm -rf "$WT_BASE" 2>/dev/null || true
+  git -C "$ROOT" worktree prune 2>/dev/null || true
+}
+
+# Background worker: run the session in the worktree, scope-check, test-gate.
+# Commits nothing and writes no status — only a PASS / FAIL:<reason> result file.
+run_worker() {
+  local i="$1" wt="$2" res="$3"
+  local num="${TASK_NUM[$i]}" model="${TASK_MODEL[$i]}"
+  local effort="${TASK_EFFORT[$i]}" thinking="${TASK_THINKING[$i]}" files="${TASK_FILES[$i]}"
+  local rc
+
+  launch_session "$wt" "$num" "$model" "$effort" "$thinking"; rc=$?
+  if ! session_succeeded "$LOG_DIR/task-$num.log" "$rc"; then
+    if [ "$rc" -eq 124 ]; then echo "FAIL: session timed out (rc=124)" > "$res"
+    else echo "FAIL: session failed (rc=$rc)" > "$res"; fi
+    return 0
+  fi
+
+  local changed undeclared
+  changed="$(changed_files "$wt")"
+  undeclared="$(undeclared_files "$files" "$changed")"
+  if [ -n "$undeclared" ]; then
+    echo "FAIL: scope — undeclared $(printf '%s' "$undeclared" | tr '\n' ' ')" > "$res"
+    return 0
+  fi
+
+  if test_gate "$files" "$changed" "$wt" >/dev/null 2>&1; then
+    echo "PASS" > "$res"
+  else
+    echo "FAIL: test gate" > "$res"
+  fi
+}
+
+# Does ready task $1 overlap **Files**: with any currently-running task?
+overlaps_running() {
+  local i="$1" j
+  for j in $(seq 0 $((COUNT - 1))); do
+    [ -n "${RUN_PID[$j]}" ] || continue
+    files_overlap "$i" "$j" && return 0
+  done
+  return 1
+}
+
+start_task_parallel() {
+  local i="$1" num="${TASK_NUM[$i]}" name="${TASK_NAME[$i]}"
+  local wt="$WT_BASE/task-$num" res="$WT_BASE/res-$num"
+  echo
+  echo "▶ Task $num — $name  [model=${TASK_MODEL[$i]} effort=${TASK_EFFORT[$i]:-—}]  (parallel, worktree)"
+  echo "  log: $LOG_DIR/task-$num.log  (tail -f to watch)"
+
+  set_index_status "$num" "$S_INPROGRESS"
+  set_spec_status "$num" "$S_INPROGRESS"
+  STATUS_CODE[$i]="INPROGRESS"
+  commit_status "task $num — in progress"
+
+  rm -f "$res"
+  if ! git -C "$ROOT" worktree add -q -b "task/$SPEC_NAME-$num" "$wt" "feature/$SPEC_NAME" 2>/dev/null; then
+    git -C "$ROOT" worktree add -q "$wt" "feature/$SPEC_NAME" 2>/dev/null
+  fi
+  WT[$i]="$wt"; RES[$i]="$res"
+  run_worker "$i" "$wt" "$res" &
+  RUN_PID[$i]=$!
+}
+
+# Copy a worktree's changed files into the main checkout (no commit). Mirrors the
+# worktree's git-status delta: modified/added copied, deleted removed.
+sync_worktree_to_root() {
+  local wt="$1" f wt_changed
+  wt_changed="$(changed_files "$wt")"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    if [ -f "$wt/$f" ]; then
+      mkdir -p "$ROOT/$(dirname "$f")"
+      cp "$wt/$f" "$ROOT/$f"
+    else
+      rm -f "$ROOT/$f"
+    fi
+  done <<< "$wt_changed"
+}
+
+# Reap a finished worker: land its changes in the main checkout (pass AND fail —
+# failed edits are kept for inspection) and write terminal status, serially.
+reap_task_parallel() {
+  local i="$1" num="${TASK_NUM[$i]}" name="${TASK_NAME[$i]}"
+  local wt="${WT[$i]}" res="${RES[$i]}" br="task/$SPEC_NAME-$num" result reason
+  if [ -f "$res" ]; then result="$(cat "$res")"; else result="FAIL: worker crashed (no result)"; fi
+
+  case "$result" in
+    PASS*)
+      sync_worktree_to_root "$wt"
+      set_index_status "$num" "$S_DONE"
+      set_spec_status "$num" "$S_DONE"
+      STATUS_CODE[$i]="DONE"
+      git -C "$ROOT" worktree remove --force "$wt" 2>/dev/null
+      git -C "$ROOT" branch -D "$br" >/dev/null 2>&1
+      # Commit so dependent tasks' worktrees (created from the branch tip) see this
+      # task's code. Without a commit here, any task with deps: $num would run in a
+      # worktree blind to the files just written.
+      if git -C "$ROOT" diff --quiet HEAD 2>/dev/null && git -C "$ROOT" diff --cached --quiet 2>/dev/null; then
+        echo "  ✅ Task $num DONE — no file changes (nothing to commit)"
+      else
+        git -C "$ROOT" add -A
+        git -C "$ROOT" commit -m "chore(orchestrator): task $num done — $name" --no-verify >/dev/null
+        echo "  ✅ Task $num DONE — committed to feature branch"
+      fi
+      ;;
+    *)
+      reason="${result#FAIL: }"
+      # Keep the failed task's partial edits: copy them into the main checkout
+      # before the worktree (under WT_BASE, wiped at EXIT) is removed.
+      sync_worktree_to_root "$wt"
+      set_index_status "$num" "$S_FAILED"
+      set_spec_status "$num" "$S_FAILED"
+      STATUS_CODE[$i]="FAILED"
+      git -C "$ROOT" worktree remove --force "$wt" 2>/dev/null
+      git -C "$ROOT" branch -D "$br" >/dev/null 2>&1
+      echo "  ❌ Task $num FAILED — $reason"
+      echo "  ↳ partial edits kept in working tree — inspect with: git status / git diff"
+      ;;
+  esac
+  RUN_PID[$i]=""; WT[$i]=""; RES[$i]=""
+}
+
+run_loop_parallel() {
+  local i running=0 finished
+  for i in $(seq 0 $((COUNT - 1))); do RUN_PID[$i]=""; WT[$i]=""; RES[$i]=""; done
+
+  while true; do
+    # Fill free slots with ready, non-overlapping tasks.
+    while [ "$running" -lt "$PMAX" ]; do
+      local pick=-1
+      for i in $(seq 0 $((COUNT - 1))); do
+        [ "${STATUS_CODE[$i]}" = "TODO" ] || continue
+        deps_done "$i" || continue
+        overlaps_running "$i" && continue
+        pick=$i; break
+      done
+      [ "$pick" -lt 0 ] && break
+      start_task_parallel "$pick"
+      running=$((running + 1))
+    done
+
+    [ "$running" -eq 0 ] && break    # nothing running and nothing startable
+
+    # Poll for any finished worker (portable: no bash 4 `wait -n`).
+    finished=-1
+    while [ "$finished" -lt 0 ]; do
+      for i in $(seq 0 $((COUNT - 1))); do
+        [ -n "${RUN_PID[$i]}" ] || continue
+        if ! kill -0 "${RUN_PID[$i]}" 2>/dev/null; then finished=$i; break; fi
+      done
+      [ "$finished" -lt 0 ] && sleep 1
+    done
+    wait "${RUN_PID[$finished]}" 2>/dev/null || true
+    reap_task_parallel "$finished"
+    running=$((running - 1))
+  done
+}
+
+# ---- Trello ----------------------------------------------------------------
+trello_move_to_in_progress() {
+  local card_no
+  card_no="$(printf '%s' "$FEATURE_HEADING" | grep -oE "\($TRELLO_PREFIX-[0-9]+\)" | grep -oE '[0-9]+')"
+  [ -n "$card_no" ] || return 0
+  printf 'Trello: moving %s-%s → In Progress… ' "$TRELLO_PREFIX" "$card_no"
+  if claude -p --model haiku --dangerously-skip-permissions \
+       "Move Trello card idShort=$card_no to the 'In Progress' list on the $TRELLO_BOARD board. Steps: 1) mcp__trello__get_lists to find the In Progress list id. 2) Search for the card by scanning mcp__trello__get_cards_by_list_id across the board's lists (try To Do and Backlog first, then the rest) until found by idShort=$card_no. 3) If already In Progress: skip. 4) Otherwise mcp__trello__move_card. Best effort — output only 'OK' or 'SKIP:<reason>'." \
+       >/dev/null 2>&1; then
+    echo "done"
+  else
+    echo "skipped (best effort)"
+  fi
+}
+
+# ---- final test stage ------------------------------------------------------
+# Runs ONCE after the run loop, when ≥1 task reached DONE. Executes the full
+# backend suite (unit + integration) against a live server — reusing one if it
+# is already up, otherwise spinning one up on verify.port (default 8000) and
+# tearing it down after. The boot command comes from verify.server_cmd (default:
+# 'python run.py', preferring the backend's .venv interpreter); the suite itself
+# is pytest-shaped (tests/ + tests/unit with junit XML). Projects with a
+# different stack skip this stage by leaving paths.backend_src unset.
+# Failures are written to a triage artifact (test-failures.md); they
+# NEVER mutate task statuses and NEVER touch git. Skipped on a fully no-op run.
+FINAL_ARTIFACT=""
+
+final_test_stage() {
+  # Gate: at least one task DONE. run_loop already drained every dep-runnable
+  # TODO, so "no runnable TODO remaining" is guaranteed here — just count DONE.
+  local i done_count=0
+  for i in $(seq 0 $((COUNT - 1))); do
+    [ "${STATUS_CODE[$i]}" = "DONE" ] && done_count=$((done_count + 1))
+  done
+  if [ "$done_count" -eq 0 ]; then
+    echo
+    echo "Final test stage: skipped (no task reached DONE — nothing to verify)."
+    return 0
+  fi
+
+  echo
+  echo "===== Final test stage ====="
+
+  # The live-server final suite is stack-specific: it needs a configured backend
+  # source root. A core-only project (no paths.backend_src) has no such stage.
+  if [ -z "$BACKEND_SRC" ]; then
+    echo "  no backend source configured (paths.backend_src unset) — skipping final test stage"
+    return 0
+  fi
+
+  local svc_dir="$ROOT/$BACKEND_SRC"
+  if [ ! -d "$svc_dir" ]; then
+    echo "  no backend source directory ($BACKEND_SRC) — skipping final test stage"
+    return 0
+  fi
+
+  # Interpreter: prefer the venv python, fall back to PATH python. NOTE: this is
+  # the interpreter ALONE — unlike backend_pytest's $PY which bakes in '-m pytest'.
+  local py_bin
+  if [ -x "$svc_dir/.venv/bin/python" ]; then
+    py_bin="$svc_dir/.venv/bin/python"
+  else
+    py_bin="python"
+  fi
+
+  # Probe for an already-running server. started=0 → reuse (never killed).
+  local health_url="http://localhost:${VERIFY_PORT}${API_PREFIX}/health"
+  local started=0 srv_pid="" up=0
+  if command -v curl >/dev/null 2>&1; then
+    if curl -fsS --max-time 2 "$health_url" >/dev/null 2>&1; then
+      up=1
+      echo "  server: reusing existing instance on :$VERIFY_PORT (will not be torn down)"
+    fi
+  else
+    echo "  warning: curl not found — cannot probe/boot a live server"
+  fi
+
+  # No server up → try to launch one (exec so $! is the server PID, not a wrapper).
+  # Boot command: verify.server_cmd when configured, else '<python> run.py'.
+  if [ "$up" -eq 0 ] && command -v curl >/dev/null 2>&1; then
+    if [ -n "${VERIFY_SERVER_CMD:-}" ]; then
+      echo "  server: none on :$VERIFY_PORT — launching '$VERIFY_SERVER_CMD'…"
+      ( cd "$svc_dir" && exec sh -c "$VERIFY_SERVER_CMD" ) >"$LOG_DIR/final-server.log" 2>&1 &
+    else
+      echo "  server: none on :$VERIFY_PORT — launching 'python run.py'…"
+      ( cd "$svc_dir" && exec "$py_bin" run.py ) >"$LOG_DIR/final-server.log" 2>&1 &
+    fi
+    srv_pid=$!
+    started=1
+    # Poll health up to 30s.
+    local waited=0
+    while [ "$waited" -lt 30 ]; do
+      if curl -fsS --max-time 2 "$health_url" >/dev/null 2>&1; then
+        up=1; break
+      fi
+      # Bail early if the process died.
+      kill -0 "$srv_pid" 2>/dev/null || { echo "  server: process exited during boot (see $LOG_DIR/final-server.log)"; break; }
+      sleep 1; waited=$((waited + 1))
+    done
+    [ "$up" -eq 1 ] && echo "  server: up after ${waited}s (pid $srv_pid)" || echo "  server: did not become healthy within 30s"
+  fi
+
+  # Run the suite. Server up → full suite; otherwise unit-only.
+  # NOTE: pytest exits non-zero when tests fail — the junit XML is the source of
+  # truth, so we deliberately ignore pytest's rc and always proceed to the writer.
+  # NOTE: no .xml suffix — BSD mktemp does not expand X's when the template has a
+  # trailing extension, which would yield a non-unique literal filename.
+  local tmpxml; tmpxml="$(mktemp "${TMPDIR:-/tmp}/run-spec-junit-${SPEC_NAME}.XXXXXX")"
+  if [ "$up" -eq 1 ]; then
+    echo "  running full suite: pytest tests"
+    ( cd "$svc_dir" && "$py_bin" -m pytest tests -q --junitxml="$tmpxml" >/dev/null 2>&1 ) || true
+  else
+    # Could not start a server → unit suite only. The unit XML contains no
+    # tests/integration cases, so the writer's no-live-env tagging is moot here —
+    # we intentionally do NOT pass the flag (it would tag nothing). Integration
+    # coverage is simply absent this run, by design (see spec Architecture Notes).
+    echo "  running unit suite only: pytest tests/unit  (no live server)"
+    ( cd "$svc_dir" && "$py_bin" -m pytest tests/unit -q --junitxml="$tmpxml" >/dev/null 2>&1 ) || true
+  fi
+
+  # Convert junit XML → triage artifact (written on failures, removed when green).
+  local artifact="$FOLDER_ABS/test-failures.md"
+  if [ -f "$tmpxml" ]; then
+    "$py_bin" "$SCRIPT_DIR/junit-to-md.py" "$tmpxml" "$artifact" || \
+      echo "  warning: junit-to-md.py failed — artifact not updated"
+    rm -f "$tmpxml"
+  else
+    echo "  warning: no junit XML produced — skipping artifact generation"
+  fi
+  [ -f "$artifact" ] && FINAL_ARTIFACT="$artifact"
+
+  # Teardown: only a server WE started, and only if still alive. Never kill a
+  # pre-existing (reused) server.
+  if [ "$started" -eq 1 ] && [ -n "$srv_pid" ] && kill -0 "$srv_pid" 2>/dev/null; then
+    echo "  server: tearing down launched instance (pid $srv_pid)"
+    kill "$srv_pid" 2>/dev/null || true
+  fi
+
+  if [ -n "$FINAL_ARTIFACT" ]; then
+    echo "  result: failures recorded → $FINAL_ARTIFACT"
+  else
+    echo "  result: full suite green — no test-failures.md"
+  fi
+}
+
+# ---- report ----------------------------------------------------------------
+report() {
+  echo
+  echo "===== Run report ====="
+  local done="" failed="" blocked="" i
+  for i in $(seq 0 $((COUNT - 1))); do
+    case "${STATUS_CODE[$i]}" in
+      DONE)              done="$done ${TASK_NUM[$i]}";;
+      FAILED|INPROGRESS) failed="$failed ${TASK_NUM[$i]}";;
+      TODO)              blocked="$blocked ${TASK_NUM[$i]}";;
+    esac
+  done
+  echo "DONE   :${done:- —}"
+  echo "FAILED :${failed:- —}"
+  echo "BLOCKED:${blocked:- —}   (deps not satisfied / blocked by a failure)"
+  [ -n "$FINAL_ARTIFACT" ] && echo "Test failures: $FINAL_ARTIFACT  (triage only — task statuses untouched)"
+  if [ -n "$SCOPE_WARN" ]; then
+    echo
+    echo "Scope warnings (undeclared files — fix the task's **Files**:):"
+    printf '%s' "$SCOPE_WARN"
+  fi
+  local leftover
+  leftover="$(git -C "$ROOT" branch --list "task/$SPEC_NAME-*" 2>/dev/null | sed 's/^[* ]*//' | tr '\n' ' ')"
+  if [ -n "$(echo "$leftover" | tr -d ' ')" ]; then
+    echo
+    echo "Unmerged task branches (manual merge needed): $leftover"
+  fi
+}
+
+# ---- main ------------------------------------------------------------------
+[ "$HAS_PARAMS" -eq 0 ] && prompt_parameters
+
+if [ "$PREVIEW" -eq 1 ]; then
+  print_schedule
+  exit 0
+fi
+
+print_header
+mkdir -p "$LOG_DIR"
+echo "Logs    : $LOG_DIR/task-<N>.log"
+echo "          watch live → tail -f \"$LOG_DIR\"/task-*.log"
+[ "$FOLLOW" -eq 1 ] && [ "$PARALLEL" -eq 0 ] && echo "          --follow: live stream mirrored into THIS terminal"
+[ "$FOLLOW" -eq 1 ] && [ "$PARALLEL" -eq 1 ] && echo "          note: --follow ignored in parallel mode (use tail -f)"
+echo
+git_preamble
+reset_in_progress
+retry_failed_tasks
+trello_move_to_in_progress
+if [ "$PARALLEL" -eq 1 ]; then
+  # Guard: untracked or unstaged spec files are invisible in worktrees (they are git
+  # snapshots of the committed tip). Abort early with a clear message rather than
+  # letting every task fail with a cryptic "feature not found" error.
+  _spec_dirty="$(git -C "$ROOT" status --porcelain "$FOLDER_ABS" 2>/dev/null | grep -v '^$' | head -3)"
+  if [ -n "$_spec_dirty" ]; then
+    echo "error: spec folder '$FOLDER' has uncommitted changes — commit before --parallel:" >&2
+    printf '  %s\n' "$_spec_dirty" >&2
+    exit 1
+  fi
+  unset _spec_dirty
+  WT_BASE="$(mktemp -d "${TMPDIR:-/tmp}/run-spec-${SPEC_NAME}.XXXXXX")"
+  trap cleanup_worktrees EXIT
+  run_loop_parallel
+else
+  run_loop
+fi
+# Full-suite verification once the loop is done. In parallel mode this runs in
+# the main checkout ($ROOT/$BACKEND_SRC) after all worktrees are reaped, so no
+# leftover process blocks the server boot.
+final_test_stage
+report

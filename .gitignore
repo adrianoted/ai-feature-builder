@@ -1,0 +1,14 @@
+# OS junk
+.DS_Store
+
+# Local banned-token list — real private-project values, never published (see check.sh / docs/00-conventions.md §4)
+banned-tokens.txt
+
+# Local per-checkout config — targets get their own via `install.sh init`; a copy here is for self-testing only
+ai-feature-builder.config.json
+
+# Installer output when the builder is used as its own target (self-install / manual experiments)
+.ai-feature-builder/
+.claude/
+.cursor/
+scripts/ai-feature-builder/
