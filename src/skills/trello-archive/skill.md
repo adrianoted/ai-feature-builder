@@ -54,7 +54,7 @@ Carry `boardId` into every subsequent MCP call that accepts it. Do **not** call 
 
 ## Step 3 — Group the similar cards
 
-Cluster the cards into themes from their titles/descriptions alone. Use the project's title convention (`{{trello_prefix}}n | Type | C·Size | <title>`) — group by the subject of the title, not by `Type`. A group can be a single card. Leftovers go to `Misc`.
+Cluster the cards into themes from their titles/descriptions alone. Use the project's title convention (`{{trello_prefix}}-<n> | Type | C·Size | <title>`) — group by the subject of the title, not by `Type`. A group can be a single card. Leftovers go to `Misc`.
 
 Aim for a handful of meaningful groups, not one-card-each. State your grouping reasoning in one line per group so the user can rearrange.
 
@@ -62,7 +62,7 @@ Aim for a handful of meaningful groups, not one-card-each. State your grouping r
 
 Show the user the plan:
 
-- For each group: the proposed list name `<theme>` and the cards (by `{{trello_prefix}}n | title`) that go in it.
+- For each group: the proposed list name `<theme>` and the cards (by `{{trello_prefix}}-<n> | title`) that go in it.
 - A one-line note that each list will be **created, filled, then archived** (cards leave the active board but remain in Trello's archive).
 
 Ask: *"Proceed with this archive plan?"* Do **not** proceed until the user confirms. The user may merge/split groups or rename themes first — apply their edits and re-show if substantial.

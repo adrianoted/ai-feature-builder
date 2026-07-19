@@ -24,7 +24,7 @@ none of the pack-only placeholders, so their config keys are optional for a core
 | `{{spec_dir}}`      | `paths.spec_dir`         | Spec-driven workflow docs root                      | `docs/implementation`  |
 | `{{base_branch}}`   | `git.base_branch`        | Default git base branch for MRs / branching         | `main`                 |
 | `{{trello_board}}`  | `trello.board`           | Trello board name for card/archive skills           | `Development`          |
-| `{{trello_prefix}}` | `trello.prefix`          | Ticket-id prefix used in card titles                | `TASK`                 |
+| `{{trello_prefix}}` | `trello.prefix`          | Ticket-id prefix in card titles — no trailing separator; skills render `{{trello_prefix}}-<n>` | `TASK`                 |
 
 **Pack-only placeholders** (may appear **only** in `examples/<pack>/` — banned under `src/`):
 

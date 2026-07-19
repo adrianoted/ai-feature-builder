@@ -139,9 +139,13 @@ usage() {
   awk 'NR>1 && /^#/ {sub(/^# ?/,""); print; next} NR>1 {exit}' "$0"
 }
 
+# Interactive picker lists only features that are still active — everything from
+# the "## Completed" heading down is archived (that section is always last).
+# Passing a feature name explicitly still resolves anywhere in the INDEX.
 prompt_feature() {
   local features
-  mapfile -t features < <(grep '^### ' "$INDEX" | sed 's/^### //')
+  mapfile -t features < <(awk '/^## Completed/ { exit } /^### / { sub(/^### /, ""); print }' "$INDEX")
+  [ "${#features[@]}" -gt 0 ] || { echo "error: no active features in $INDEX" >&2; exit 1; }
   echo >&2
   PS3="Select feature: "
   select feature in "${features[@]}"; do
@@ -189,6 +193,15 @@ slugify() {
 }
 
 trim() { printf '%s' "$1" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//'; }
+
+# Copy a file to stdout with its trailing blank lines dropped — blanks are held
+# back and only flushed once another non-blank line proves they were interior.
+strip_trailing_blanks() {
+  awk '
+    /^[[:space:]]*$/ { held = held $0 "\n"; next }
+    { printf "%s", held; held = ""; print }
+  ' "$1"
+}
 
 # Extract a feature block from INDEX (everything after "### <heading>" up to the
 # next "## " or "### " heading).
@@ -1097,6 +1110,25 @@ trello_move_to_in_progress() {
   fi
 }
 
+# The orchestrated counterpart of the implement skill's Step 8b — same delegation
+# as the INDEX block move: headless sessions perform no external mutations, so
+# closing the card is the orchestrator's job. Gated by the caller, best effort
+# throughout: a missing card, an unavailable MCP server or a failed call never
+# affects the run's outcome.
+trello_move_to_done() {
+  local card_no
+  card_no="$(printf '%s' "$FEATURE_HEADING" | grep -oE "\($TRELLO_PREFIX-[0-9]+\)" | grep -oE '[0-9]+')"
+  [ -n "$card_no" ] || return 0
+  printf 'Trello: moving %s-%s → Done… ' "$TRELLO_PREFIX" "$card_no"
+  if claude -p --model haiku --dangerously-skip-permissions \
+       "Move Trello card idShort=$card_no to the Done list on the $TRELLO_BOARD board. Steps: 1) mcp__trello__get_lists and pick the list whose name starts with 'Done' (case-insensitive, e.g. 'Done 🎉'). 2) Search for the card by scanning mcp__trello__get_cards_by_list_id across the board's lists (try In Progress first, then the rest) until found by idShort=$card_no. 3) If already in the Done list: skip. 4) Otherwise mcp__trello__move_card. Best effort — output only 'OK' or 'SKIP:<reason>'." \
+       >/dev/null 2>&1; then
+    echo "done"
+  else
+    echo "skipped (best effort)"
+  fi
+}
+
 # ---- final test stage ------------------------------------------------------
 # Runs ONCE after the run loop, when ≥1 task reached DONE. Executes the full
 # backend suite (unit + integration) against a live server — reusing one if it
@@ -1227,6 +1259,88 @@ final_test_stage() {
   fi
 }
 
+# ---- feature completion -----------------------------------------------------
+# The implement skill's Steps 8b/8c (Trello Done + INDEX block move) both skip
+# under --orchestrated and delegate here: a headless session has no global view
+# of the feature and, in --parallel, several of them would rewrite INDEX.md at
+# once. The orchestrator runs after the loop, serially, with STATUS_CODE holding
+# every task — so it owns both closing actions, behind one shared gate.
+
+# True when no task is left to do: every row DONE or NOOP (a '—' / skipped row).
+feature_complete() {
+  local i
+  for i in $(seq 0 $((COUNT - 1))); do
+    case "${STATUS_CODE[$i]}" in
+      DONE|NOOP) ;;
+      *) return 1;;
+    esac
+  done
+  return 0
+}
+
+# Structural move of the feature's INDEX.md block from ## Active to ## Completed
+# — nothing inside the block is edited. Caller gates; this only guards against
+# moving a block that already sits under ## Completed (makes a re-run a no-op).
+move_completed_block() {
+  local tmp blkf headf tailf
+  tmp="$(mktemp)"; blkf="$(mktemp)"; headf="$(mktemp)"; tailf="$(mktemp)"
+
+  # One pass: everything but the block -> $tmp, the block itself -> $blkf.
+  # A block ends at whichever comes first: the next '## '/'### ' heading (the
+  # delimiter extract_block() uses), or a '---' rule. Both terminators stay in
+  # the main stream — a '---' is a section separator belonging to the section,
+  # not a block terminator to be carried along. Some INDEX dialects have no
+  # '---' at all, so a block delimited *only* by '---' would run to EOF and drag
+  # every following feature with it. Trailing blank lines go with the block so
+  # the cut leaves no double gap. Capturing is suppressed when the heading
+  # already sits under '## Completed' (makes a re-run a no-op).
+  awk -v h="### $FEATURE_HEADING" -v blk="$blkf" '
+    cap && (/^#{2,3} / || /^---[[:space:]]*$/) { cap = 0 }
+    /^## / { sect = $0 }
+    $0 == h && sect !~ /^## Completed[[:space:]]*$/ && !seen { seen = 1; cap = 1; print > blk; next }
+    cap { print > blk; next }
+    { print }
+  ' "$INDEX" > "$tmp"
+
+  if [ ! -s "$blkf" ]; then rm -f "$tmp" "$blkf" "$headf" "$tailf"; return 0; fi
+
+  # Split the remainder at the end of the '## Completed' section: $headf runs
+  # through that section, $tailf holds any '## ' section below it (the template
+  # keeps Completed last, but a hand-written INDEX may not). Appending the block
+  # to $headf therefore lands it at the bottom of Completed, not merely at EOF.
+  if grep -q '^## Completed[[:space:]]*$' "$tmp"; then
+    awk -v headf="$headf" -v tailf="$tailf" '
+      /^## / && seenc && $0 !~ /^## Completed[[:space:]]*$/ { intail = 1 }
+      /^## Completed[[:space:]]*$/ { seenc = 1 }
+      { print > (intail ? tailf : headf) }
+    ' "$tmp"
+  else
+    cat "$tmp" > "$headf"
+    printf '\n## Completed\n' >> "$headf"
+    : > "$tailf"
+  fi
+
+  # A '---' closing the section (dialects that end the file with one) has to sit
+  # below the appended block, not above it: pop it off $headf and re-emit last.
+  local rule=""
+  if [ "$(strip_trailing_blanks "$headf" | tail -n 1)" = "---" ]; then
+    rule="---"
+    strip_trailing_blanks "$headf" | sed '$d' > "$headf.tmp" && mv "$headf.tmp" "$headf"
+  fi
+
+  {
+    strip_trailing_blanks "$headf"
+    printf '\n'
+    strip_trailing_blanks "$blkf"
+    if [ -n "$rule" ]; then printf '\n%s\n' "$rule"; fi
+    if [ -s "$tailf" ]; then printf '\n'; cat "$tailf"; fi
+  } > "$tmp.out" && mv "$tmp.out" "$INDEX"
+  rm -f "$tmp" "$blkf" "$headf" "$tailf"
+
+  echo
+  echo "INDEX: '$FEATURE_HEADING' complete — block moved to ## Completed."
+}
+
 # ---- report ----------------------------------------------------------------
 report() {
   echo
@@ -1296,4 +1410,17 @@ fi
 # the main checkout ($ROOT/$BACKEND_SRC) after all worktrees are reaped, so no
 # leftover process blocks the server boot.
 final_test_stage
+# Close the feature out — INDEX block move + Trello card — only when nothing is
+# left to do AND the final suite came back green. A recorded test failure keeps
+# the feature under ## Active and the card where it is, so the triage artifact
+# is not silently buried behind a "completed" label.
+if feature_complete; then
+  if [ -n "$FINAL_ARTIFACT" ]; then
+    echo
+    echo "Feature complete but the final suite recorded failures — left under ## Active (Trello card untouched)."
+  else
+    move_completed_block
+    trello_move_to_done
+  fi
+fi
 report

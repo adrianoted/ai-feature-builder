@@ -161,9 +161,9 @@ If the Trello tools are unavailable, the card is not found, or any call fails: s
 
 Use the same completion gate as Step 8b (every row `✅ DONE` or `—`). If the feature is not complete, skip this step silently.
 
-1. In `{{spec_dir}}/INDEX.md`, locate the feature's full block under `## Active`: from its `### <heading>` line through its trailing `---` separator, inclusive.
+1. In `{{spec_dir}}/INDEX.md`, locate the feature's full block under `## Active`: from its `### <heading>` line up to whichever comes first — the next `### `/`## ` heading, a `---` rule, or end of file. Never assume a `---` is there: most INDEX files separate blocks with a blank line only, and a `---` that *is* there belongs to the section, so leave it where it is.
 2. Cut that block out of `## Active`.
-3. Append it under `## Completed`, before the section's closing `---` (the file must still end with a trailing `---`).
+3. Append it at the **end of the `## Completed` section**, after any block already there. `## Completed` is the last section of INDEX.md, so the block ends up at the bottom — below any existing completed block, and above the section's closing `---` if the file has one.
 4. Leave every link, table row, and status cell inside the block unchanged — this is a structural move only, no content edits.
 5. Save the file.
 

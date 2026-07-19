@@ -10,6 +10,7 @@
     "base_branch": "main",
     "commit_generated": false
   },
+  "//trello": "board = the exact Trello board name (the card skills resolve it to an id themselves). prefix = the ticket-id prefix in card titles, with NO trailing separator ('TASK', not 'TASK-') — the skills add the hyphen, so 'TASK' renders as 'TASK-101'. On a board shared by several projects, give each project a distinct prefix: that is what tells the cards apart.",
   "trello": {
     "board": "MY-BOARD-NAME",
     "prefix": "MY-CARD-PREFIX"

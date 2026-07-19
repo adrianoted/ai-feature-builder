@@ -22,9 +22,10 @@ To enrich or clarify, **ask the user questions** — never go digging in the cod
 ## Title format
 
 ```
-{{trello_prefix}}<idShort> | <Type> | C<n>·<Size> | <concise title>
+{{trello_prefix}}-<idShort> | <Type> | C<n>·<Size> | <concise title>
 ```
 
+- **`{{trello_prefix}}-`** — the ticket-id prefix followed by a literal hyphen. The configured prefix carries **no trailing separator**; the hyphen belongs to the title format. Emit exactly one hyphen between the prefix and the number.
 - **`<idShort>`** — the Trello card number. It is assigned by Trello **only after creation**, so the card is created first with a provisional title, then renamed with the real number (see Step 6).
 - **`<Type>`** — exactly one of:
   - `Bug` — something is broken / wrong behavior
@@ -35,7 +36,7 @@ To enrich or clarify, **ask the user questions** — never go digging in the cod
   - `<Size>` = work volume T-shirt: `S` (< half a day) · `M` (~1–2 days) · `L` (multi-day)
 - **`<concise title>`** — a short imperative phrase, English, no trailing period.
 
-Example: `{{trello_prefix}}101 | Feat | C3·M | Add tool-selection panel button to the chat composer`
+Example: `{{trello_prefix}}-101 | Feat | C3·M | Add tool-selection panel button to the chat composer`
 
 ## Description format
 
@@ -87,7 +88,7 @@ From the request and answers, pick the `Type` and propose `C<n>·<Size>` using t
 
 Show the user the proposed card:
 
-- **Title** (use `{{trello_prefix}}?` as a placeholder for the number, which Trello assigns on creation)
+- **Title** (use `{{trello_prefix}}-?` as a placeholder for the number, which Trello assigns on creation)
 - **Description** (English, light, as per the format)
 - **Labels** that will be applied (see Step 5)
 - **Target list** (default `To Do`)
@@ -126,7 +127,7 @@ Collect the resolved label IDs into an array.
    - `mcp__trello__add_card_to_list` with `boardId`, `listId`, `name` = `<Type> | C<n>·<Size> | <concise title>`, `description`, `labels`.
 2. Read the real number: from the create response (or `mcp__trello__get_card` with `cardId`) take `idShort`.
 3. Rename to the final title with `mcp__trello__update_card_details`:
-   - `boardId`, `cardId`, `name` = `{{trello_prefix}}<idShort> | <Type> | C<n>·<Size> | <concise title>`.
+   - `boardId`, `cardId`, `name` = `{{trello_prefix}}-<idShort> | <Type> | C<n>·<Size> | <concise title>`.
 
 > The MCP does not expose card position, so new cards land where Trello defaults (bottom of `To Do`). If the user explicitly needs it at the top, tell them it has to be dragged up manually.
 

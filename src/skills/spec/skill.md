@@ -188,9 +188,43 @@ The metadata lines (`**Complexity**` … `**Files**`) sit directly after `**Stat
 
 ## Step 6 — Register in index
 
-Create `{{spec_dir}}/INDEX.md` if it does not exist — an `# Implementation Index` heading, the status
-legend, then empty `## Active` and `## Completed` sections. Then add the new feature under `## Active`,
-using this format:
+Create `{{spec_dir}}/INDEX.md` if it does not exist, with **exactly** this header and skeleton —
+the legend documents the vocabulary the orchestrator writes back into the tables, so it is part of
+the contract, not decoration:
+
+```markdown
+# Implementation Index
+
+Quick reference for all active and completed specs.
+`{{prefix}}spec` and `{{prefix}}implement` read this file instead of scanning individual docs.
+
+**Status values**: `🔲 TODO` | `🔄 IN PROGRESS` | `✅ DONE` | `❌ FAILED` | `—` (no-op/skipped)
+
+**Metadata columns** (new-format features):
+| Column | Values | Notes |
+|--------|--------|-------|
+| `Cx` | S / M / L | Complexity — seeds default effort |
+| `Model` | `haiku` / `sonnet` / `opus` | Chosen by task **nature**, not size: `haiku` for mechanical/non-conceptual work only; `sonnet` for small/medium conceptual; `opus` for large/complex. Documentation/prose tasks are conceptual → `sonnet` minimum, never `haiku`. Tiebreak: when in doubt between two models, pick the more capable one. No `opusplan`/`ultracode` in headless runs |
+| `Thinking` | `on` / `off` | Derived from Effort — `on` ⟺ `--effort` passed to the headless session (sonnet/opus only); `off` / haiku ⟺ no effort flag |
+| `Effort` | model-dependent | `opus`: low\|medium\|high\|xhigh\|max · `sonnet`: low\|medium\|high\|max · `haiku`: `—` (no effort levels) |
+| `Deps` | `1,2` / `—` | Comma-separated task numbers; `—` = no deps. A task is ready only when all deps are `✅ DONE` |
+
+---
+
+## Active
+
+---
+
+## Completed
+```
+
+**`## Completed` is always the last section of the file** — features move down into it as they
+finish. Never reorder or drop the header: an existing INDEX.md keeps whatever header it already has.
+
+Add the new feature at the **end of `## Active`**, immediately before the `## Completed` heading (or
+before the `---` rule that closes `## Active`, if the file uses them) — never at end of file, which
+would drop it inside `## Completed`. In a new file, separate feature blocks with a blank line. Use
+this format:
 
 ```markdown
 ### {Feature Name}

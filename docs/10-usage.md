@@ -158,7 +158,7 @@ Every install needs these, regardless of which groups are installed.
 | `paths.spec_dir` | `{{spec_dir}}` | `docs/implementation` | Root for spec-driven workflow docs |
 | `git.base_branch` | `{{base_branch}}` | `main` | Default base branch for MRs and branching |
 | `trello.board` | `{{trello_board}}` | `Development` | Trello board name for card/archive skills |
-| `trello.prefix` | `{{trello_prefix}}` | `TASK` | Ticket-id prefix used in card titles |
+| `trello.prefix` | `{{trello_prefix}}` | `TASK` | Ticket-id prefix in card titles. No trailing separator — the skills render `TASK-101`. Distinct per project when several projects share one board |
 
 ### Optional keys
 

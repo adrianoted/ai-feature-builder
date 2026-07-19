@@ -88,8 +88,10 @@ mv {{spec_dir}}/password-reset/ {{spec_dir}}/archived/
 
 #### 4c — Update INDEX.md
 
+A feature block runs from its `### <heading>` line up to whichever comes first — the next `### `/`## ` heading, a `---` rule, or end of file. Never assume a `---` is there: most INDEX files separate blocks with a blank line only, and a `---` that *is* there belongs to the section, so leave it where it is.
+
 1. Cut the entire feature block from `## Active`
-2. Paste into `## Completed` section
+2. Paste it at the **end of the `## Completed` section**, after any block already there — `## Completed` is the last section of INDEX.md
 3. Update the folder/file links inside the block to point to the new `archived/{feature}/` path
 
 ### Action: delete
