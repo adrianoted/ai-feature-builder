@@ -12,3 +12,5 @@ ai-feature-builder.config.json
 .claude/
 .cursor/
 scripts/ai-feature-builder/
+
+tmp

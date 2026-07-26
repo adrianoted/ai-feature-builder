@@ -2,7 +2,7 @@
 name: testing
 description: Testing rules — pytest/pytest-asyncio setup, unit vs integration separation, naming convention, async test pattern, and per-layer test focus.
 path-globs:
-  - "{{backend_src}}/../tests/**"
+  - "{{backend_src}}/tests/**"
 groups:
   - rules-backend
 ---
