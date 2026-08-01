@@ -6,7 +6,7 @@
 # Usage:
 #   scripts/run-spec.sh <feature-or-spec-file> [--base <branch>] [--preview]
 #                       [--parallel [N]] [--budget <usd>] [--timeout <secs>] [--follow]
-#                       [--retry-failed]
+#                       [--retry-failed] [--min-effort <level>] [--model <model>]
 #
 #   <feature-or-spec-file>  Feature name as it appears in the spec dir's INDEX.md
 #                           (e.g. "Spec-Driven Task Orchestration" or its slug
@@ -30,6 +30,23 @@
 #   --retry-failed          On resume, reset every ❌ FAILED task back to TODO so it
 #                           re-runs. Without it: an interactive terminal asks per
 #                           failed task; a non-interactive run leaves them FAILED.
+#                           A retried task is ESCALATED one rung first (see below).
+#   --min-effort <level>    Raise every task below <level> up to it for this run
+#                           (low|medium|high|xhigh|max). Never lowers. haiku tasks
+#                           are skipped — haiku has no effort levels; use --model
+#                           to lift those. In-memory only: INDEX.md is not rewritten.
+#   --model <model>         Force every task onto <model> for this run
+#                           (haiku|sonnet|opus|fable). In-memory only. A task forced
+#                           onto haiku loses its effort; one forced off haiku with no
+#                           effort of its own gets the --min-effort value, else `high`.
+#
+# Effort/model are validated against the legal set before anything runs (including
+# under --preview), so a typo fails loudly here instead of at `claude -p` launch.
+#
+# ESCALATION LADDER — a FAILED task re-runs one rung higher, never at the setting
+# that already failed. Persisted back into INDEX.md (new-format specs only):
+#   haiku/—  →  sonnet/high  →  sonnet/xhigh  →  opus/xhigh  →  opus/max  (ceiling)
+# A task below the ladder (e.g. sonnet/low) jumps to the next rung above it.
 #
 # Source of truth for scheduling is INDEX.md (status, deps, model, thinking,
 # effort). Per-task **Files**: lines (from the spec doc) feed the scope check
@@ -115,6 +132,13 @@ eval "$_cfg"; unset _cfg
 # Final-verify defaults (used only when paths.backend_src is set — see final_test_stage).
 VERIFY_PORT="${VERIFY_PORT:-8000}"
 
+# Normalize the source roots: drop a trailing '/' and a leading './' so that path
+# joins and the "^<root>/" prefix match below see one canonical spelling ('src/',
+# './src' and 'src' all mean 'src'). A bare '.' (source root == repo root) is left
+# as-is and handled explicitly where it matters.
+BACKEND_SRC="${BACKEND_SRC%/}";  BACKEND_SRC="${BACKEND_SRC#./}"
+FRONTEND_SRC="${FRONTEND_SRC%/}"; FRONTEND_SRC="${FRONTEND_SRC#./}"
+
 INDEX="$ROOT/$SPEC_DIR/INDEX.md"
 
 # Status markers (single source — used for both writing and matching).
@@ -132,8 +156,17 @@ BUDGET=""
 TIMEOUT=""
 FOLLOW=0
 RETRY_FAILED=0
+MIN_EFFORT=""
+FORCE_MODEL=""
 ARG=""
 WT_BASE=""
+
+# Legal values — the single source for validation, the escalation ladder and the
+# --min-effort/--model overrides. `fable` is accepted but never auto-seeded by the
+# spec skill. `haiku` carries no effort level, so its only legal effort is the
+# em-dash placeholder.
+VALID_MODELS="haiku sonnet opus fable"
+VALID_EFFORTS="low medium high xhigh max"
 
 usage() {
   awk 'NR>1 && /^#/ {sub(/^# ?/,""); print; next} NR>1 {exit}' "$0"
@@ -171,6 +204,8 @@ while [ $# -gt 0 ]; do
     --timeout) TIMEOUT="${2:-}"; HAS_PARAMS=1; shift 2;;
     --follow)  FOLLOW=1; HAS_PARAMS=1; shift;;
     --retry-failed) RETRY_FAILED=1; HAS_PARAMS=1; shift;;
+    --min-effort) MIN_EFFORT="${2:-}"; HAS_PARAMS=1; shift 2;;
+    --model)   FORCE_MODEL="${2:-}"; HAS_PARAMS=1; shift 2;;
     -h|--help) usage; exit 0;;
     --*)       echo "Unknown option: $1" >&2; usage; exit 2;;
     *)         if [ -z "$ARG" ]; then ARG="$1"; else echo "Unexpected argument: $1" >&2; exit 2; fi; shift;;
@@ -182,6 +217,17 @@ done
 [ -n "$ARG" ] || ARG="$(prompt_feature)"
 [ -n "$ARG" ] || { echo "error: no feature selected" >&2; exit 2; }
 [ "$PMAX" -ge 1 ] 2>/dev/null || { echo "error: --parallel N must be >= 1" >&2; exit 2; }
+
+# Whitespace-delimited membership test — the one primitive behind every
+# model/effort check below. Avoids `case` globs matching a prefix by accident.
+in_list() { case " $2 " in *" $1 "*) return 0;; *) return 1;; esac; }
+
+if [ -n "$MIN_EFFORT" ] && ! in_list "$MIN_EFFORT" "$VALID_EFFORTS"; then
+  echo "error: --min-effort '$MIN_EFFORT' invalid (expected: $VALID_EFFORTS)" >&2; exit 2
+fi
+if [ -n "$FORCE_MODEL" ] && ! in_list "$FORCE_MODEL" "$VALID_MODELS"; then
+  echo "error: --model '$FORCE_MODEL' invalid (expected: $VALID_MODELS)" >&2; exit 2
+fi
 
 if [ -n "$TIMEOUT" ] && ! command -v timeout >/dev/null 2>&1 && ! command -v gtimeout >/dev/null 2>&1; then
   echo "warning: --timeout set but neither 'timeout' nor 'gtimeout' found; sessions run unbounded" >&2
@@ -342,6 +388,106 @@ done < <(printf '%s\n' "$TABLE")
 
 COUNT=${#TASK_NUM[@]}
 [ "$COUNT" -gt 0 ] || { echo "error: no tasks parsed for '$FEATURE_HEADING'" >&2; exit 1; }
+
+# ---- model/effort: validation, ladder, overrides ---------------------------
+# The INDEX table is hand-written, so every model/effort cell is untrusted input.
+# It reaches `claude -p --model/--effort` verbatim, where a typo surfaces as a
+# dead session and a FAILED task. Validate the whole table up front instead, and
+# report every bad cell in one pass rather than aborting on the first.
+
+# Rank on the effort ladder. `—`/empty (haiku, or thinking off) ranks 0.
+effort_rank() {
+  case "$1" in
+    low) echo 1;; medium) echo 2;; high) echo 3;; xhigh) echo 4;; max) echo 5;;
+    *) echo 0;;
+  esac
+}
+effort_at_rank() {
+  case "$1" in
+    1) echo low;; 2) echo medium;; 3) echo high;; 4) echo xhigh;; 5) echo max;;
+    *) echo "—";;
+  esac
+}
+
+# Next rung of the escalation ladder for a (model, effort) pair. Echoes
+# "<model> <effort>", or nothing when already at the ceiling. The ladder skips
+# low/medium entirely: `high` is the floor the spec skill seeds, so a task that
+# failed below it jumps straight to the floor rather than crawling.
+#   haiku/— → sonnet/high → sonnet/xhigh → opus/xhigh → opus/max
+next_rung() {
+  local m="$1" e="$2" r
+  r="$(effort_rank "$e")"
+  case "$m" in
+    haiku)  echo "sonnet high";;
+    sonnet)
+      if   [ "$r" -lt 3 ]; then echo "sonnet high"
+      elif [ "$r" -eq 3 ]; then echo "sonnet xhigh"
+      else echo "opus $(effort_at_rank "$r")"; fi;;
+    opus)
+      if   [ "$r" -lt 3 ]; then echo "opus high"
+      elif [ "$r" -lt 5 ]; then echo "opus $(effort_at_rank $((r + 1)))"
+      fi;;                                  # opus/max and fable: ceiling, echo nothing
+  esac
+}
+
+# Reject any cell that `claude -p` would choke on. Collects all violations, then
+# exits once — a spec with three typos reports three, not one per re-run.
+validate_task_config() {
+  local i errs="" m e t
+  for i in $(seq 0 $((COUNT - 1))); do
+    m="${TASK_MODEL[$i]}"; e="${TASK_EFFORT[$i]}"; t="${TASK_THINKING[$i]}"
+    in_list "$m" "$VALID_MODELS" || \
+      errs="$errs  task ${TASK_NUM[$i]}: model '$m' invalid (expected: $VALID_MODELS)\n"
+    if [ -n "$e" ] && [ "$e" != "—" ] && ! in_list "$e" "$VALID_EFFORTS"; then
+      errs="$errs  task ${TASK_NUM[$i]}: effort '$e' invalid (expected: $VALID_EFFORTS or —)\n"
+    fi
+    if [ "$m" = "haiku" ] && [ -n "$e" ] && [ "$e" != "—" ]; then
+      errs="$errs  task ${TASK_NUM[$i]}: haiku has no effort levels — set effort to — or raise the model\n"
+    fi
+    if [ -n "$t" ] && [ "$t" != "on" ] && [ "$t" != "off" ]; then
+      errs="$errs  task ${TASK_NUM[$i]}: thinking '$t' invalid (expected: on|off)\n"
+    fi
+  done
+  if [ -n "$errs" ]; then
+    echo "error: invalid execution metadata in $INDEX (feature '$FEATURE_HEADING'):" >&2
+    printf "%b" "$errs" >&2
+    exit 2
+  fi
+}
+
+# Apply --model / --min-effort to the in-memory schedule. INDEX.md is never
+# rewritten here: an override is scoped to this run, unlike an escalation, which
+# is a durable decision about the task and is persisted.
+apply_overrides() {
+  local i changed=0 r floor
+  [ -n "$FORCE_MODEL" ] || [ -n "$MIN_EFFORT" ] || return 0
+  floor="$(effort_rank "${MIN_EFFORT:-}")"
+  for i in $(seq 0 $((COUNT - 1))); do
+    if [ -n "$FORCE_MODEL" ] && [ "${TASK_MODEL[$i]}" != "$FORCE_MODEL" ]; then
+      TASK_MODEL[$i]="$FORCE_MODEL"
+      if [ "$FORCE_MODEL" = "haiku" ]; then
+        TASK_EFFORT[$i]="—"; TASK_THINKING[$i]="off"     # haiku has no effort levels
+      elif [ "$(effort_rank "${TASK_EFFORT[$i]}")" -eq 0 ]; then
+        # Lifted off haiku with no effort of its own — seed it at the floor.
+        TASK_EFFORT[$i]="$(effort_at_rank "$([ "$floor" -gt 0 ] && echo "$floor" || echo 3)")"
+        TASK_THINKING[$i]="on"
+      fi
+      changed=1
+    fi
+    if [ "$floor" -gt 0 ] && [ "${TASK_MODEL[$i]}" != "haiku" ]; then
+      r="$(effort_rank "${TASK_EFFORT[$i]}")"
+      if [ "$r" -lt "$floor" ]; then
+        TASK_EFFORT[$i]="$MIN_EFFORT"; TASK_THINKING[$i]="on"; changed=1
+      fi
+    fi
+  done
+  [ "$changed" -eq 1 ] && OVERRIDES_APPLIED=1
+  return 0
+}
+
+OVERRIDES_APPLIED=0
+validate_task_config
+apply_overrides
 
 # Old-format features stay fully sequential (no metadata to schedule in parallel).
 if [ "$PARALLEL" -eq 1 ] && [ "$NEWFMT" -eq 0 ]; then
@@ -521,6 +667,57 @@ set_index_status() {
   ' "$INDEX" > "$tmp" && mv "$tmp" "$INDEX"
 }
 
+# Rewrite one arbitrary cell of a task's INDEX row. Columns are 1-based over the
+# logical table (1=Step 2=Task 3=Cx 4=Model 5=Thinking 6=Effort 7=Deps 8=Status);
+# awk's split() puts an empty field before the leading pipe, hence col+1.
+# New-format tables only — the 3-column old format has no such cells.
+set_index_cell() {
+  local num="$1" col="$2" val="$3" tmp
+  [ "$NEWFMT" -eq 1 ] || return 0
+  tmp="$(mktemp)"
+  awk -v h="### $FEATURE_HEADING" -v num="$num" -v col="$((col + 1))" -v val="$val" '
+    $0==h { inblk=1; print; next }
+    inblk && /^#{2,3} / { inblk=0 }
+    inblk && /^\|/ {
+      n=split($0, a, "|")
+      c=a[2]; gsub(/^[[:space:]]+|[[:space:]]+$/,"",c)
+      if (c==num && n>col) {
+        a[col]=" " val " "
+        out=a[1]
+        for (k=2; k<=n; k++) out=out "|" a[k]
+        print out; next
+      }
+    }
+    { print }
+  ' "$INDEX" > "$tmp" && mv "$tmp" "$INDEX"
+}
+
+# Mirror of set_spec_status for the non-Status metadata lines (**Model**,
+# **Thinking**, **Effort**) so an escalation doesn't leave the spec doc
+# contradicting INDEX.md.
+set_spec_field() {
+  local num="$1" label="$2" val="$3" tmp tf
+  if [ "$FORMAT" = "single" ] && [ -n "$SPEC_FILE" ]; then
+    tmp="$(mktemp)"
+    awk -v num="$num" -v lb="$label" -v val="$val" '
+      $0 ~ ("^### Task " num "([^0-9]|$)") { insec=1; print; next }
+      insec && /^### Task / { insec=0 }
+      insec && index($0, "**" lb "**:")==1 && !done { print "**" lb "**: " val; done=1; next }
+      { print }
+    ' "$SPEC_FILE" > "$tmp" && mv "$tmp" "$SPEC_FILE"
+  else
+    local num10 padded
+    num10=$((10#$num)); padded="$(printf '%02d' "$num10")"
+    tf="$(ls "$FOLDER_ABS"/${padded}-*.md 2>/dev/null | head -1)"
+    [ -n "$tf" ] && [ -f "$tf" ] || return 0
+    tmp="$(mktemp)"
+    awk -v lb="$label" -v val="$val" '
+      index($0, "**" lb "**:")==1 && !done { print "**" lb "**: " val; done=1; next }
+      { print }
+    ' "$tf" > "$tmp" && mv "$tmp" "$tf"
+  fi
+}
+
 set_spec_status() {
   local num="$1" st="$2" tmp tf
   if [ "$FORMAT" = "single" ] && [ -n "$SPEC_FILE" ]; then
@@ -555,13 +752,24 @@ print_header() {
   echo "Folder  : $FOLDER"
   echo "Base    : $BASE      Feature branch: feature/$SPEC_NAME"
   [ "$PARALLEL" -eq 1 ] && echo "Mode    : parallel (max $PMAX concurrent)" || echo "Mode    : sequential"
+  if [ "$OVERRIDES_APPLIED" -eq 1 ]; then
+    echo "Override: ${FORCE_MODEL:+--model $FORCE_MODEL }${MIN_EFFORT:+--min-effort $MIN_EFFORT }(this run only — INDEX.md not rewritten)"
+  fi
   echo
   echo "Tasks:"
-  local i
+  local i esc rung
   for i in $(seq 0 $((COUNT - 1))); do
-    printf "  %-3s %-44s model=%-7s effort=%-7s deps=%-8s status=%s\n" \
+    # A FAILED task is about to be escalated by retry_failed_tasks — show where
+    # it lands so --preview reflects what the next run will actually launch.
+    esc=""
+    if [ "${STATUS_CODE[$i]}" = "FAILED" ]; then
+      rung="$(next_rung "${TASK_MODEL[$i]}" "${TASK_EFFORT[$i]}")"
+      if [ -n "$rung" ]; then esc="  → on retry: ${rung%% *}/${rung##* }"
+      else esc="  → on retry: at ceiling"; fi
+    fi
+    printf "  %-3s %-44s model=%-7s effort=%-7s deps=%-8s status=%s%s\n" \
       "${TASK_NUM[$i]}" "${TASK_NAME[$i]}" "${TASK_MODEL[$i]}" \
-      "${TASK_EFFORT[$i]:-—}" "${TASK_DEPS[$i]:-—}" "${TASK_STATUS[$i]}"
+      "${TASK_EFFORT[$i]:-—}" "${TASK_DEPS[$i]:-—}" "${TASK_STATUS[$i]}" "$esc"
   done
   echo
 }
@@ -705,6 +913,28 @@ reset_in_progress() {
   fi
 }
 
+# Raise a FAILED task one rung before it re-runs, so a retry never repeats the
+# exact setting that just failed. Persisted to INDEX.md and the spec doc — unlike
+# a --min-effort override this is a durable judgement about the task, and it must
+# survive into the next resume.
+escalate_task() {
+  local i="$1" num="${TASK_NUM[$i]}" rung m e
+  rung="$(next_rung "${TASK_MODEL[$i]}" "${TASK_EFFORT[$i]}")"
+  if [ -z "$rung" ]; then
+    echo "  escalate: task $num already at the ceiling (${TASK_MODEL[$i]}/${TASK_EFFORT[$i]:-—}) — re-running unchanged"
+    return 0
+  fi
+  m="${rung%% *}"; e="${rung##* }"
+  echo "  escalate: task $num ${TASK_MODEL[$i]}/${TASK_EFFORT[$i]:-—} → $m/$e"
+  TASK_MODEL[$i]="$m"; TASK_EFFORT[$i]="$e"; TASK_THINKING[$i]="on"
+  set_index_cell "$num" 4 "$m"
+  set_index_cell "$num" 5 "on"
+  set_index_cell "$num" 6 "$e"
+  set_spec_field "$num" "Model" "$m"
+  set_spec_field "$num" "Thinking" "on"
+  set_spec_field "$num" "Effort" "$e"
+}
+
 # Resume policy for ❌ FAILED tasks. --retry-failed resets them all to TODO; an
 # interactive terminal asks per task; a non-interactive run leaves them FAILED
 # (their dependents stay BLOCKED). Edits from the prior failed run are kept.
@@ -720,6 +950,7 @@ retry_failed_tasks() {
       [ "$ans" = "y" ] && do_retry=1
     fi
     if [ "$do_retry" -eq 1 ]; then
+      escalate_task "$i"
       echo "  retry: task ${TASK_NUM[$i]} → TODO"
       set_index_status "${TASK_NUM[$i]}" "$S_TODO"
       set_spec_status "${TASK_NUM[$i]}" "$S_TODO"
@@ -762,9 +993,9 @@ launch_session() {
   local dir="$1" num="$2" model="$3" effort="$4" thinking="$5"
   local logfile="$LOG_DIR/task-$num.log"
   local cmd=(claude -p --model "$model")
-  # Thinking is realized purely through --effort: on + sonnet/opus → pass it;
-  # off or haiku → omit it entirely.
-  if [ "$thinking" = "on" ] && { [ "$model" = "sonnet" ] || [ "$model" = "opus" ]; } \
+  # Thinking is realized purely through --effort: on + any effort-capable model →
+  # pass it; off or haiku (which has no effort levels) → omit it entirely.
+  if [ "$thinking" = "on" ] && [ "$model" != "haiku" ] \
      && [ -n "$effort" ] && [ "$effort" != "—" ]; then
     cmd+=(--effort "$effort")
   fi
@@ -815,25 +1046,95 @@ session_succeeded() {
 # ---- test gate -------------------------------------------------------------
 SCOPE_WARN=""
 
+# paths.backend_src is NOT necessarily a self-contained sub-project. Two layouts
+# are in the wild and both are legal:
+#   monorepo — backend_src is a sub-project root carrying its own tests/ and .venv/
+#              (backend/tests, backend/.venv);
+#   flat     — backend_src is just the package directory (src/), while tests/ and
+#              .venv/ live in the repo root.
+# Derive the directory pytest runs from instead of assuming the first: the
+# sub-project wins only when it actually carries tests/, else fall back to the
+# repo (or worktree) root. Echoes an absolute path.
+backend_test_root() {
+  local dir="$1"
+  if [ -n "$BACKEND_SRC" ] && [ -d "$dir/$BACKEND_SRC/tests" ]; then
+    printf '%s\n' "$dir/$BACKEND_SRC"
+  else
+    printf '%s\n' "$dir"
+  fi
+}
+
+# Same story for the frontend: the sub-project wins only when it has its own
+# package.json (frontend/package.json), else the toolchain lives in the root.
+# Echoes nothing when neither has one — frontend_src can point at a directory that
+# is not a JS project at all (e.g. a Python UI package), and running vitest there
+# would fail the gate on a project that has no vitest to run.
+frontend_test_root() {
+  local dir="$1"
+  [ -n "$FRONTEND_SRC" ] || return 0
+  if [ -f "$dir/$FRONTEND_SRC/package.json" ]; then
+    printf '%s\n' "$dir/$FRONTEND_SRC"
+  elif [ -f "$dir/package.json" ]; then
+    printf '%s\n' "$dir"
+  fi
+}
+
+# Python interpreter for a resolved test root: its own venv, else the repo root's
+# venv (flat layout with the test root deeper), else whatever is on PATH. Echoes
+# the interpreter ALONE — callers append '-m pytest'.
+backend_python() {
+  local testroot="$1" dir="$2"
+  if [ -x "$testroot/.venv/bin/python" ]; then
+    printf '%s\n' "$testroot/.venv/bin/python"
+  elif [ -x "$dir/.venv/bin/python" ]; then
+    printf '%s\n' "$dir/.venv/bin/python"
+  else
+    printf '%s\n' ""
+  fi
+}
+
+# pytest target for the "unit scope" — integration tests need a live server and
+# always fail headless, so they are never in it. tests/unit when the layout has
+# that split, else the whole tree minus tests/integration. Word-split at the call
+# site (may expand to two arguments).
+unit_target() {
+  local testroot="$1"
+  if [ -d "$testroot/tests/unit" ]; then
+    printf '%s\n' "tests/unit"
+  elif [ -d "$testroot/tests/integration" ]; then
+    printf '%s\n' "tests --ignore=tests/integration"
+  else
+    printf '%s\n' "tests"
+  fi
+}
+
 backend_pytest() {
-  local files="$1" dir="${2:-$ROOT}" targets="" f oldifs PY
+  local files="$1" dir="${2:-$ROOT}" targets="" f oldifs PY py_bin testroot strip=""
+  testroot="$(backend_test_root "$dir")"
+  # **Files**: entries are repo-root relative, so the backend_src prefix is stripped
+  # only when pytest actually runs from inside backend_src.
+  [ -n "$BACKEND_SRC" ] && [ "$testroot" = "$dir/$BACKEND_SRC" ] && strip="$BACKEND_SRC/"
   oldifs="$IFS"; IFS=','
   for f in $files; do
     f="$(trim "$f")"
-    case "$f" in *test*.py) targets="$targets ${f#$BACKEND_SRC/}";; esac
+    case "$f" in *test*.py) targets="$targets ${f#$strip}";; esac
   done
   IFS="$oldifs"
-  if [ -x "$dir/$BACKEND_SRC/.venv/bin/python" ]; then
-    PY="$dir/$BACKEND_SRC/.venv/bin/python -m pytest"
+  if [ ! -d "$testroot/tests" ] && [ -z "$targets" ]; then
+    echo "  test gate: no tests/ directory under $testroot — skipped"
+    return 0
+  fi
+  py_bin="$(backend_python "$testroot" "$dir")"
+  if [ -n "$py_bin" ]; then
+    PY="$py_bin -m pytest"
   else
     PY="pytest"
   fi
   if [ -n "$targets" ]; then
-    ( cd "$dir/$BACKEND_SRC" && $PY -q $targets >/dev/null 2>&1 )
+    ( cd "$testroot" && $PY -q $targets >/dev/null 2>&1 )
   else
-    # Unit suite only — integration tests need a live server and always fail
-    # headless. Matches the scope the implement skill runs (tests/unit/).
-    ( cd "$dir/$BACKEND_SRC" && $PY -q tests/unit >/dev/null 2>&1 )
+    # Unit scope only — see unit_target(). Matches the scope the implement skill runs.
+    ( cd "$testroot" && $PY -q $(unit_target "$testroot") >/dev/null 2>&1 )
   fi
 }
 
@@ -841,8 +1142,18 @@ test_gate() {
   local files="$1" changed="$2" dir="${3:-$ROOT}" backend=0 frontend=0 rc=0
   # Stack-specific gates only run when their source root is configured. A core-only
   # project (no paths.backend_src / paths.frontend_src) has no per-task test gate.
-  [ -n "$BACKEND_SRC" ] && printf '%s\n' "$changed" | grep -q "^$BACKEND_SRC/" && backend=1
-  [ -n "$FRONTEND_SRC" ] && printf '%s\n' "$changed" | grep -q "^$FRONTEND_SRC/" && frontend=1
+  # A source root of '.' (repo root) has no path prefix to match on — fall back to
+  # the file extension, which is what the gate is really keyed on.
+  case "$BACKEND_SRC" in
+    "") ;;
+    .)  printf '%s\n' "$changed" | grep -q '\.py$' && backend=1 ;;
+    *)  printf '%s\n' "$changed" | grep -q "^$BACKEND_SRC/" && backend=1 ;;
+  esac
+  case "$FRONTEND_SRC" in
+    "") ;;
+    .)  printf '%s\n' "$changed" | grep -qE '\.(ts|tsx|js|jsx|mjs|cjs|vue|svelte)$' && frontend=1 ;;
+    *)  printf '%s\n' "$changed" | grep -q "^$FRONTEND_SRC/" && frontend=1 ;;
+  esac
   if [ "$backend" -eq 0 ] && [ "$frontend" -eq 0 ]; then
     if [ -z "$BACKEND_SRC" ] && [ -z "$FRONTEND_SRC" ]; then
       echo "  test gate: no stack test config (paths.backend_src / paths.frontend_src unset) — skipped"
@@ -852,12 +1163,17 @@ test_gate() {
     return 0
   fi
   if [ "$backend" -eq 1 ]; then
-    echo "  test gate: pytest (backend)"
+    echo "  test gate: pytest (backend, in $(backend_test_root "$dir"))"
     backend_pytest "$files" "$dir" || rc=1
   fi
   if [ "$frontend" -eq 1 ]; then
-    echo "  test gate: npx vitest run (frontend)"
-    ( cd "$dir/$FRONTEND_SRC" && npx vitest run >/dev/null 2>&1 ) || rc=1
+    local fe_root; fe_root="$(frontend_test_root "$dir")"
+    if [ -z "$fe_root" ]; then
+      echo "  test gate: no package.json for '$FRONTEND_SRC' — frontend gate skipped"
+    else
+      echo "  test gate: npx vitest run (frontend, in $fe_root)"
+      ( cd "$fe_root" && npx vitest run >/dev/null 2>&1 ) || rc=1
+    fi
   fi
   return $rc
 }
@@ -1164,20 +1480,25 @@ final_test_stage() {
     return 0
   fi
 
-  local svc_dir="$ROOT/$BACKEND_SRC"
-  if [ ! -d "$svc_dir" ]; then
+  if [ ! -d "$ROOT/$BACKEND_SRC" ]; then
     echo "  no backend source directory ($BACKEND_SRC) — skipping final test stage"
+    return 0
+  fi
+
+  # Same layout resolution as the per-task gate: backend_src is the sub-project root
+  # only when it carries its own tests/, otherwise the repo root is (so pytest, the
+  # venv and the server boot command all resolve where the project actually lives).
+  local svc_dir; svc_dir="$(backend_test_root "$ROOT")"
+  if [ ! -d "$svc_dir/tests" ]; then
+    echo "  no tests/ directory under $svc_dir — skipping final test stage"
     return 0
   fi
 
   # Interpreter: prefer the venv python, fall back to PATH python. NOTE: this is
   # the interpreter ALONE — unlike backend_pytest's $PY which bakes in '-m pytest'.
   local py_bin
-  if [ -x "$svc_dir/.venv/bin/python" ]; then
-    py_bin="$svc_dir/.venv/bin/python"
-  else
-    py_bin="python"
-  fi
+  py_bin="$(backend_python "$svc_dir" "$ROOT")"
+  [ -n "$py_bin" ] || py_bin="python"
 
   # Probe for an already-running server. started=0 → reuse (never killed).
   local health_url="http://localhost:${VERIFY_PORT}${API_PREFIX}/health"
@@ -1230,8 +1551,9 @@ final_test_stage() {
     # tests/integration cases, so the writer's no-live-env tagging is moot here —
     # we intentionally do NOT pass the flag (it would tag nothing). Integration
     # coverage is simply absent this run, by design (see spec Architecture Notes).
-    echo "  running unit suite only: pytest tests/unit  (no live server)"
-    ( cd "$svc_dir" && "$py_bin" -m pytest tests/unit -q --junitxml="$tmpxml" >/dev/null 2>&1 ) || true
+    local ut; ut="$(unit_target "$svc_dir")"
+    echo "  running unit suite only: pytest $ut  (no live server)"
+    ( cd "$svc_dir" && "$py_bin" -m pytest $ut -q --junitxml="$tmpxml" >/dev/null 2>&1 ) || true
   fi
 
   # Convert junit XML → triage artifact (written on failures, removed when green).

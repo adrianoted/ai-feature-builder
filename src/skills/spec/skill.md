@@ -99,15 +99,19 @@ Alongside the breakdown, **propose** the execution metadata for each task — th
 | Field | Values | How to choose |
 |-------|--------|---------------|
 | **Complexity** | S \| M \| L | Rough size of the task |
-| **Model** | haiku \| sonnet \| opus | By task **nature**, not size: mechanical/manual work (file moves, renames, mechanical find-replace — no design judgment) → `haiku`; conceptual work → `sonnet` (small/medium reasoning) or `opus` (large/complex, multi-file logic). `haiku` is reserved for non-conceptual work only. Documentation/prose-writing tasks are conceptual: they take `sonnet` minimum, never `haiku`. Tiebreak: when in doubt between two models, pick the more capable one |
+| **Model** | haiku \| sonnet \| opus | By task **nature**, not size: mechanical/manual work (file moves, renames, mechanical find-replace — no design judgment) → `haiku`; conceptual work → `sonnet` (small/medium reasoning) or `opus` (large/complex, multi-file logic). `haiku` is reserved for non-conceptual work only. Documentation/prose-writing tasks are conceptual: they take `sonnet` minimum, never `haiku`. Tiebreak: when in doubt between two models, pick the more capable one. A mechanical task that keeps failing is a **model** problem, not an effort one — promote it to `sonnet`; `haiku` has no effort levels to raise |
 | **Thinking** | on \| off | Derived from Effort (there is no `--thinking` flag): `on` ⟺ the task runs **with** `--effort` (sonnet/opus only), `off` ⟺ **without** it. Mechanical → `off`; conceptual sonnet/opus → `on`. `haiku` is always `off` in orchestrated/headless mode |
-| **Effort** | opus: low\|medium\|high\|xhigh\|max · sonnet: low\|medium\|high\|max · haiku: `—` | Model-dependent. Complexity only **seeds** a default (S→low, M→medium, L→high; haiku→`—`); then adjust to the task's real reasoning need — two M/sonnet tasks may differ (`low` vs `high`). When the real reasoning need is unclear, seed one effort level **up**, not down. `xhigh`/`max` for the hardest opus/sonnet tasks. Effort applies only when Thinking is `on`; `off` or haiku → `—` |
+| **Effort** | opus: low\|medium\|high\|xhigh\|max · sonnet: low\|medium\|high\|xhigh\|max · haiku: `—` | Model-dependent. Complexity seeds a **floor**, not a target: mechanical/`haiku` → `—`; conceptual S/M → `high`; conceptual L, multi-file, or `🧪 TDD` → `xhigh`. **Never seed below the floor** — raising above it is always allowed, going below it needs an explicit instruction from the user. `max` is *not* the safe default: it has diminishing returns and tends to overthink and widen scope — reserve it for a task the user flags as the hardest, or for a retry that already ran at `xhigh`. Effort applies only when Thinking is `on`; `off` or haiku → `—` |
 | **Depends on** | `1,2` \| `—` | Task numbers that must be `✅ DONE` first |
 | **Files** | path1, path2 | Files this task will create or edit |
 
-Present one line per task: Model + Thinking + Effort with a short rationale. **Complexity is only a seed — final effort reflects the task's reasoning need, not a fixed formula. On any doubt — model or effort — err toward the more capable choice.** If a model/thinking/effort can't be determined (e.g. a manual model override that invalidates the seeded effort, or an effort level not valid for the chosen model), ask the user which to set rather than guessing.
+Present one line per task: Model + Thinking + Effort with a short rationale. **The seed is a floor, not a formula. On any doubt — model or effort — take the more capable option: an over-powered task costs tokens, an under-powered one costs a failed run plus every dependent task it blocks.**
 
-> `opusplan`/`ultracode` are interactive-only modes with no meaning in orchestrated/headless runs — never propose them. Auto-seed emits `haiku`/`sonnet`/`opus` only.
+The one place that reasoning stops is `max`. Going `xhigh` → `max` buys a small capability gain and takes on a real risk of scope creep, and `run-spec.sh` gates each task on a **Files** scope check — a task that wanders outside its declared files fails. So more effort is not monotonically safer; `xhigh` is the ceiling for auto-seeding.
+
+If a model/thinking/effort can't be determined (e.g. a manual model override that invalidates the seeded effort, or an effort level not valid for the chosen model), ask the user which to set rather than guessing.
+
+> `opusplan`/`ultracode` are interactive-only modes with no meaning in orchestrated/headless runs — never propose them. Auto-seed emits `haiku`/`sonnet`/`opus` only. `fable` is accepted by the orchestrator when the user sets it by hand, but is never auto-seeded.
 
 ## Step 5 — Write the spec doc(s)
 
@@ -203,10 +207,10 @@ Quick reference for all active and completed specs.
 **Metadata columns** (new-format features):
 | Column | Values | Notes |
 |--------|--------|-------|
-| `Cx` | S / M / L | Complexity — seeds default effort |
-| `Model` | `haiku` / `sonnet` / `opus` | Chosen by task **nature**, not size: `haiku` for mechanical/non-conceptual work only; `sonnet` for small/medium conceptual; `opus` for large/complex. Documentation/prose tasks are conceptual → `sonnet` minimum, never `haiku`. Tiebreak: when in doubt between two models, pick the more capable one. No `opusplan`/`ultracode` in headless runs |
+| `Cx` | S / M / L | Complexity — seeds the effort **floor** |
+| `Model` | `haiku` / `sonnet` / `opus` | Chosen by task **nature**, not size: `haiku` for mechanical/non-conceptual work only; `sonnet` for small/medium conceptual; `opus` for large/complex. Documentation/prose tasks are conceptual → `sonnet` minimum, never `haiku`. Tiebreak: when in doubt between two models, pick the more capable one. No `opusplan`/`ultracode` in headless runs; `fable` is accepted but never auto-seeded |
 | `Thinking` | `on` / `off` | Derived from Effort — `on` ⟺ `--effort` passed to the headless session (sonnet/opus only); `off` / haiku ⟺ no effort flag |
-| `Effort` | model-dependent | `opus`: low\|medium\|high\|xhigh\|max · `sonnet`: low\|medium\|high\|max · `haiku`: `—` (no effort levels) |
+| `Effort` | model-dependent | `opus`: low\|medium\|high\|xhigh\|max · `sonnet`: low\|medium\|high\|xhigh\|max · `haiku`: `—` (no effort levels). Seeded as a floor: conceptual S/M → `high`, conceptual L / multi-file / TDD → `xhigh`. `run-spec.sh` raises a FAILED task one rung before re-running it |
 | `Deps` | `1,2` / `—` | Comma-separated task numbers; `—` = no deps. A task is ready only when all deps are `✅ DONE` |
 
 ---
@@ -236,7 +240,7 @@ this format:
 
 | Step | Task | Cx | Model | Thinking | Effort | Deps | Status |
 |------|------|----|-------|----------|--------|------|--------|
-| 1 | {Task 1 name} | M | sonnet | on | medium | — | 🔲 TODO |
+| 1 | {Task 1 name} | M | sonnet | on | high | — | 🔲 TODO |
 | 2 | {Task 2 name} | S | haiku | off | — | 1 | 🔲 TODO |
 ```
 
