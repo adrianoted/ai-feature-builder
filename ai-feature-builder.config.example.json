@@ -10,7 +10,7 @@
     "base_branch": "main",
     "commit_generated": false
   },
-  "//trello": "board = the exact Trello board name (the card skills resolve it to an id themselves). prefix = the ticket-id prefix in card titles, with NO trailing separator ('TASK', not 'TASK-') — the skills add the hyphen, so 'TASK' renders as 'TASK-101'. On a board shared by several projects, give each project a distinct prefix: that is what tells the cards apart.",
+  "//trello": "board = the exact Trello board name (the card skills resolve it to an id themselves). prefix = the ticket-id prefix in card titles, with NO trailing separator ('TASK', not 'TASK-') — the skills add the hyphen, so 'TASK' renders as 'TASK-101'. On a board shared by several projects, give each project a distinct prefix: that is what tells the cards apart. NOT USING TRELLO: keep both keys and set them to \"\" — the card moves in run-spec.sh then disable themselves and the trello group is simply never installed. Keep the keys: deleting them breaks generation of every skill that renders {{trello_board}}/{{trello_prefix}}, including the core implement and cleanup skills.",
   "trello": {
     "board": "MY-BOARD-NAME",
     "prefix": "MY-CARD-PREFIX"

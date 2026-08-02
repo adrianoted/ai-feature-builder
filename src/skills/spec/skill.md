@@ -231,7 +231,7 @@ would drop it inside `## Completed`. In a new file, separate feature blocks with
 this format:
 
 ```markdown
-### {Feature Name}
+### {Feature Name}{ ({{trello_prefix}}-<n>) if the feature has a linked Trello card}
 **Scope**: {area(s) of the project this touches}
 **Folder**: `{{spec_dir}}/{feature-kebab-name}/`
 **Spec**: [spec-{feature-kebab-name}.md]({feature-kebab-name}/spec-{feature-kebab-name}.md)
@@ -245,6 +245,17 @@ this format:
 ```
 
 The `### {Feature}` block header (`**Scope**`/`**Folder**`/`**Spec**`/`**Overview**`/`**Analysis**`) is unchanged. The `Cx | Model | Thinking | Effort | Deps` values mirror each task's metadata lines.
+
+**Trello card suffix.** If the feature originates from a Trello card — the request names one, or the
+analysis/overview it is built from cites one (e.g. `Card Trello [{{trello_prefix}}-16](https://trello.com/c/…)`) —
+end the `### ` heading with ` ({{trello_prefix}}-<n>)`, where `<n>` is the card's `idShort`:
+
+```markdown
+### Loading Indicators ({{trello_prefix}}-16)
+```
+
+This suffix is the canonical card linkage: the implement and cleanup skills read it from the heading
+to move the card to `In Progress` / `Done 🎉`. Without a card, add no suffix — never invent a number.
 
 ## Step 7 — Confirm
 

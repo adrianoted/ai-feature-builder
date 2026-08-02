@@ -80,10 +80,10 @@ Save before writing any code.
 
 **If `--orchestrated` is active**: skip this step entirely (no external mutations in headless runs).
 
-A feature is linked to a Trello card when its INDEX.md heading — or the spec/overview H1 — ends with `({{trello_prefix}}-<n>)` (e.g. `### Fix Date Filter Off-By-One ({{trello_prefix}}-95)`). The number `<n>` is the card's `idShort`.
+A feature is linked to a Trello card when its INDEX.md heading — or the spec/overview H1 — ends with `({{trello_prefix}}-<n>)` (e.g. `### Fix Date Filter Off-By-One ({{trello_prefix}}-95)`). The number `<n>` is the card's `idShort`. **Fallback**: when the heading carries no suffix, read the card from the feature's overview/spec doc, where it is often recorded as a markdown link (`Card Trello [{{trello_prefix}}-95](https://trello.com/c/…)`) — a form the parenthesised heading pattern never matches. Take the **first line that names Trello** and contains a `{{trello_prefix}}-<n>`, preferring a `[{{trello_prefix}}-<n>]` link on it; failing that, the doc's own H1 suffix. Never scan the whole body for a bare `{{trello_prefix}}-<n>`: a release string or a related card cited in passing would be read as this feature's card, and you would move the wrong one.
 
-- **No `({{trello_prefix}}-<n>)` suffix**: the feature has no card. Skip this step silently.
-- **Has `({{trello_prefix}}-<n>)`**: move the card to the `In Progress` list. This is best-effort — never let it block implementation.
+- **No `{{trello_prefix}}-<n>` reference in either place**: the feature has no card. Skip this step silently.
+- **Card found**: move it to the `In Progress` list. This is best-effort — never let it block implementation.
   1. `mcp__trello__get_lists` on the `{{trello_board}}` board; find the list named `In Progress`.
   2. Locate the card: scan the lists with `mcp__trello__get_cards_by_list_id` (try `To Do` and `Backlog` first, then the rest) and match the card whose `idShort` equals `<n>`. Capture its `id` and current list.
   3. If the card is already in `In Progress`: do nothing.
@@ -146,9 +146,9 @@ This step runs only when *this* task's completion finishes the whole feature —
 1. After Step 8 marked this task `✅ DONE`, re-read the feature's task rows in `{{spec_dir}}/INDEX.md`.
    - If any row is still `🔲 TODO` or `🔄 IN PROGRESS`: the feature is not complete → skip this step silently.
    - If every row is `✅ DONE` or `—`: the feature is complete → continue.
-2. A feature is linked to a Trello card when its INDEX.md heading — or the spec/overview H1 — ends with `({{trello_prefix}}-<n>)` (e.g. `### Fix Date Filter Off-By-One ({{trello_prefix}}-95)`). The number `<n>` is the card's `idShort`.
-   - **No `({{trello_prefix}}-<n>)` suffix**: the feature has no card. Skip this step silently.
-   - **Has `({{trello_prefix}}-<n>)`**: move the card to the Done list. Best-effort — never let it block anything.
+2. Resolve the linked card exactly as in Step 4b — the `({{trello_prefix}}-<n>)` suffix on the INDEX.md heading, else the first Trello-labelled line of the feature's overview/spec doc, else that doc's H1 suffix. The number `<n>` is the card's `idShort`.
+   - **No `{{trello_prefix}}-<n>` reference in either place**: the feature has no card. Skip this step silently.
+   - **Card found**: move it to the Done list. Best-effort — never let it block anything.
      1. `mcp__trello__get_lists` on the `{{trello_board}}` board; find the list whose name starts with `Done` (case-insensitive — e.g. `Done 🎉`).
      2. Locate the card: scan the lists with `mcp__trello__get_cards_by_list_id` and match the card whose `idShort` equals `<n>`. Capture its `id`.
      3. If the card is already in the Done list: do nothing. Otherwise `mcp__trello__move_card` with the card `id` and the Done list `id`.

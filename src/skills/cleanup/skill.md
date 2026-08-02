@@ -81,7 +81,7 @@ Group A entries coming from `## Completed` too — the auto-close never removed 
 **For Group C**: the folder's Tier 2 rules were already removed when it was archived. Note the file
 count only.
 
-**Linked Trello card**: for every Group A feature, note its card — the `({{trello_prefix}}-<n>)` suffix on its INDEX.md heading (e.g. `### Fix Date Filter Off-By-One ({{trello_prefix}}-95)`), if any. On `archive`/`delete` the card will be moved to `Done 🎉` (for an auto-closed entry it is already there, so the move is a no-op). No suffix → no card. Groups B and C never touch Trello.
+**Linked Trello card**: for every Group A feature, note its card — the `({{trello_prefix}}-<n>)` suffix on its INDEX.md heading (e.g. `### Fix Date Filter Off-By-One ({{trello_prefix}}-95)`); when the heading has none, the first line of the feature's overview/spec doc that **names Trello** and carries a `{{trello_prefix}}-<n>` (typically a markdown link: `Card Trello [{{trello_prefix}}-95](https://trello.com/c/…)`), else that doc's H1 suffix. Never scan the whole body for a bare `{{trello_prefix}}-<n>` — a release string or a card cited in passing would archive the wrong one. On `archive`/`delete` the card will be moved to `Done 🎉` (for an auto-closed entry it is already there, so the move is a no-op). Nothing found → no card. Groups B and C never touch Trello.
 
 Ask the user what to do, listing every non-empty group:
 
@@ -207,7 +207,7 @@ rm -rf {{spec_dir}}/archived/old-prototype/
 
 Runs for the Group A **archive** and **delete** actions only — never for `remove`, Group C `delete` or `skip`. Covered by the confirmation already given in Step 3; do not ask again.
 
-The feature's card is the `({{trello_prefix}}-<n>)` suffix on its INDEX.md heading; `<n>` is the card's `idShort`. No suffix → no card → skip this. Best-effort — never let the card move block the folder/INDEX cleanup:
+The feature's card was resolved in Step 3 — the `({{trello_prefix}}-<n>)` heading suffix, else the first line of its overview/spec doc that names Trello and carries a `{{trello_prefix}}-<n>`, else that doc's H1 suffix; `<n>` is the card's `idShort`. No card → skip this. Best-effort — never let the card move block the folder/INDEX cleanup:
 
 1. `mcp__trello__get_lists` on the `{{trello_board}}` board; find the list whose name starts with `Done` (case-insensitive — e.g. `Done 🎉`).
 2. Locate the card: scan the lists with `mcp__trello__get_cards_by_list_id` and match the card whose `idShort` equals `<n>`. Capture its `id`.

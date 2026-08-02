@@ -72,6 +72,12 @@ project that defines no `scopes` map still gets `all` + literal-path scoping.
 - `scopes` — `{ "<name>": "<glob>", … }`, read at runtime by the `inspect` skill (see §1). Absent → only `all` + literal paths.
 - `git.commit_generated` — boolean, **default `false`**. Read at runtime by `aifb.sh` (like `scopes`, it has no placeholder). When `false`, every `init`/`add`/`remove`/`update` rewrites a delimited `# >>> ai-feature-builder … <<<` block in the target's `.gitignore` that excludes each builder-managed path — the exact files the ledger records (never a shared dir, so a user's own `.claude/rules` / `.cursor/rules` files are untouched), plus `ai-feature-builder.config.json` and `.ai-feature-builder/`. Set `true` to drop the block and commit the generated files instead. Removing an item prunes its lines; emptying the ledger leaves only `ai-feature-builder.config.json` + `.ai-feature-builder/`.
 - `paths.backend_src`, `paths.frontend_src`, `api.prefix` — **pack-only**. Required only when installing a pack whose skills use the matching pack-only placeholder (e.g. `clean-architecture`). A core-only project omits them; `run-spec.sh` resolves them to `""` and skips the stack-specific stages with a logged notice.
+- `trello.board`, `trello.prefix` — **opt-out, not omit**. A project with no Trello board sets both to
+  `""`: `run-spec.sh` then resolves them to `""` and disables its card moves silently, and the
+  `trello` group is simply never installed. **Keep the keys.** They stay required at *generation*
+  time — `{{trello_board}}`/`{{trello_prefix}}` appear in the core `implement` and `cleanup` skills,
+  and §1's fail-loud rule makes a missing key abort `aifb.sh add`. Empty string is a value; absent is
+  not.
 
 Notes:
 - `agents` selects which adapters run (`claude`, `cursor`; `generic` is experimental/stubbed in v1).

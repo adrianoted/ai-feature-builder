@@ -99,13 +99,15 @@ const need = {
   PREFIX: "prefix",
   SPEC_DIR: "paths.spec_dir",
   BASE_BRANCH: "git.base_branch",
+};
+// Optional keys. Absent config resolves to "" and the stages that consume them
+// skip with a logged notice — a core-only project with no Trello board runs the
+// full flow without ever setting these.
+//   trello.*        — absent OR empty disables the card moves entirely.
+//   paths/api/verify — pack-only; the stack-specific stages skip without them.
+const opt = {
   TRELLO_BOARD: "trello.board",
   TRELLO_PREFIX: "trello.prefix",
-};
-// Pack-only keys — optional. Absent config resolves to "" and the stack-specific
-// stages that consume them skip with a logged notice (a core-only project runs
-// the full flow without ever setting these).
-const opt = {
   BACKEND_SRC: "paths.backend_src",
   FRONTEND_SRC: "paths.frontend_src",
   API_PREFIX: "api.prefix",
@@ -1412,18 +1414,88 @@ run_loop_parallel() {
 }
 
 # ---- Trello ----------------------------------------------------------------
-trello_move_to_in_progress() {
-  local card_no
-  card_no="$(printf '%s' "$FEATURE_HEADING" | grep -oE "\($TRELLO_PREFIX-[0-9]+\)" | grep -oE '[0-9]+')"
-  [ -n "$card_no" ] || return 0
-  printf 'Trello: moving %s-%s → In Progress… ' "$TRELLO_PREFIX" "$card_no"
-  if claude -p --model haiku --dangerously-skip-permissions \
-       "Move Trello card idShort=$card_no to the 'In Progress' list on the $TRELLO_BOARD board. Steps: 1) mcp__trello__get_lists to find the In Progress list id. 2) Search for the card by scanning mcp__trello__get_cards_by_list_id across the board's lists (try To Do and Backlog first, then the rest) until found by idShort=$card_no. 3) If already In Progress: skip. 4) Otherwise mcp__trello__move_card. Best effort — output only 'OK' or 'SKIP:<reason>'." \
-       >/dev/null 2>&1; then
-    echo "done"
+# The doc that carries the feature's prose header: the overview in multi-file
+# format, the single spec file otherwise. Fallback source for the card link.
+feature_doc() {
+  if [ "$FORMAT" = "multi" ]; then
+    printf '%s' "$FOLDER_ABS/00-overview.md"
   else
-    echo "skipped (best effort)"
+    printf '%s' "$SPEC_FILE"
   fi
+}
+
+# Trello is opt-in: both trello.board and trello.prefix must be set and non-empty
+# in ai-feature-builder.config.json. Absent or empty ⇒ the project does not use
+# Trello and every card move below is a silent no-op.
+trello_enabled() { [ -n "$TRELLO_BOARD" ] && [ -n "$TRELLO_PREFIX" ]; }
+
+# Resolve the linked card's idShort. Three sources, first hit wins:
+#   1. the INDEX heading — `### Some Feature (PREFIX-95)`, the canonical linkage
+#      the implement/cleanup skills document;
+#   2. the first *Trello-labelled* line of the feature's overview/spec doc, where
+#      a card is far more often recorded as a markdown link
+#      (`Card Trello [PREFIX-95](https://trello.com/c/…)`) — a form the
+#      parenthesised heading pattern can never match, since there the
+#      parentheses hold the URL, not the id;
+#   3. that doc's own H1 suffix.
+# Step 2 requires the line to name Trello, and prefers the `[PREFIX-<n>]` link
+# form over a bare mention: a free scan of the whole body would happily read a
+# release string (`PREFIX-2024`) or a *related* card cited in passing as this
+# feature's card, and then move the wrong one. No card ⇒ echoes nothing, and
+# every caller no-ops.
+trello_card_no() {
+  local esc re doc line tok
+  # Also guards the pattern: an empty prefix would degrade `PREFIX-<n>` to a bare
+  # `-<n>`, which matches far too much.
+  trello_enabled || return 0
+  esc="$(printf '%s' "$TRELLO_PREFIX" | sed 's/[][\.^$*+?(){}|]/\\&/g')"
+  re="$esc-[0-9]+"
+  tok="$(printf '%s' "$FEATURE_HEADING" | grep -oiE "\($re\)" | head -1)"
+  if [ -z "$tok" ]; then
+    doc="$(feature_doc)"
+    if [ -n "$doc" ] && [ -f "$doc" ]; then
+      line="$(grep -iE -m1 "trello.*$re" "$doc")"
+      if [ -n "$line" ]; then
+        tok="$(printf '%s' "$line" | grep -oiE "\[$re\]" | head -1)"
+        [ -n "$tok" ] || tok="$(printf '%s' "$line" | grep -oiE "$re" | head -1)"
+      fi
+      [ -n "$tok" ] || tok="$(grep -m1 '^# ' "$doc" | grep -oiE "\($re\)" | head -1)"
+    fi
+  fi
+  # Last numeric run of the token — a prefix that itself ends in digits
+  # (`ab1-16`) must not shadow the card number.
+  printf '%s' "$(printf '%s' "$tok" | grep -oE '[0-9]+' | tail -1)"
+}
+
+# Run one best-effort card move through a headless haiku session and report what
+# actually happened. `claude -p` exits 0 whenever the *session* completed, so the
+# exit code says nothing about the move — the prompt asks for a single
+# 'OK'/'SKIP:<reason>' token and THAT is what decides the reported outcome
+# (checking the exit code alone reports "done" even when no card was touched).
+# Never affects the run's result.
+trello_move_card() {
+  local prompt="$1" out last
+  out="$(claude -p --model haiku --dangerously-skip-permissions "$prompt" 2>&1)" || true
+  last="$(printf '%s\n' "$out" | tr -d '\r' | grep -v '^[[:space:]]*$' | tail -1)"
+  case "$last" in
+    OK*) echo "done";;
+    "")  echo "skipped (no response)";;
+    *)   echo "skipped: $(printf '%s' "$last" | cut -c1-100)";;
+  esac
+}
+
+trello_move_to_in_progress() {
+  local card_no doc
+  trello_enabled || return 0
+  card_no="$(trello_card_no)"
+  if [ -z "$card_no" ]; then
+    doc="$(feature_doc)"; [ -n "$doc" ] || doc="the overview/spec doc"
+    echo "Trello: no linked card — no '$TRELLO_PREFIX-<n>' in the INDEX heading or in $doc."
+    return 0
+  fi
+  printf 'Trello: moving %s-%s → In Progress… ' "$TRELLO_PREFIX" "$card_no"
+  trello_move_card \
+    "Move Trello card idShort=$card_no to the 'In Progress' list on the $TRELLO_BOARD board. Steps: 1) mcp__trello__get_lists to find the In Progress list id. 2) Search for the card by scanning mcp__trello__get_cards_by_list_id across the board's lists (try To Do and Backlog first, then the rest) until found by idShort=$card_no. 3) If already In Progress: skip. 4) Otherwise mcp__trello__move_card. Best effort — output only 'OK' or 'SKIP:<reason>'."
 }
 
 # The orchestrated counterpart of the implement skill's Step 8b — same delegation
@@ -1433,16 +1505,13 @@ trello_move_to_in_progress() {
 # affects the run's outcome.
 trello_move_to_done() {
   local card_no
-  card_no="$(printf '%s' "$FEATURE_HEADING" | grep -oE "\($TRELLO_PREFIX-[0-9]+\)" | grep -oE '[0-9]+')"
+  trello_enabled || return 0
+  card_no="$(trello_card_no)"
+  # Silent when there is no card: the start-of-run move already said so.
   [ -n "$card_no" ] || return 0
   printf 'Trello: moving %s-%s → Done… ' "$TRELLO_PREFIX" "$card_no"
-  if claude -p --model haiku --dangerously-skip-permissions \
-       "Move Trello card idShort=$card_no to the Done list on the $TRELLO_BOARD board. Steps: 1) mcp__trello__get_lists and pick the list whose name starts with 'Done' (case-insensitive, e.g. 'Done 🎉'). 2) Search for the card by scanning mcp__trello__get_cards_by_list_id across the board's lists (try In Progress first, then the rest) until found by idShort=$card_no. 3) If already in the Done list: skip. 4) Otherwise mcp__trello__move_card. Best effort — output only 'OK' or 'SKIP:<reason>'." \
-       >/dev/null 2>&1; then
-    echo "done"
-  else
-    echo "skipped (best effort)"
-  fi
+  trello_move_card \
+    "Move Trello card idShort=$card_no to the Done list on the $TRELLO_BOARD board. Steps: 1) mcp__trello__get_lists and pick the list whose name starts with 'Done' (case-insensitive, e.g. 'Done 🎉'). 2) Search for the card by scanning mcp__trello__get_cards_by_list_id across the board's lists (try In Progress first, then the rest) until found by idShort=$card_no. 3) If already in the Done list: skip. 4) Otherwise mcp__trello__move_card. Best effort — output only 'OK' or 'SKIP:<reason>'."
 }
 
 # ---- final test stage ------------------------------------------------------
