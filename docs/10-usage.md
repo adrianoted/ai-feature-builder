@@ -2,7 +2,7 @@
 
 ## Commands
 
-### `aifb.sh init [--target DIR]`
+### `aifb.sh init [--target DIR] [--pack NAME]`
 
 Copies `ai-feature-builder.config.example.json` from the builder to `ai-feature-builder.config.json` in the target directory.
 Will not overwrite an existing config — safe to re-run.
@@ -10,10 +10,24 @@ Will not overwrite an existing config — safe to re-run.
 ```bash
 ./ai-feature-builder/aifb.sh init                          # target = cwd
 ./ai-feature-builder/aifb.sh init --target /my/project     # explicit target
+./ai-feature-builder/aifb.sh init --pack clean-architecture --target /my/project
 ```
 
 After `init`, open `ai-feature-builder.config.json` in your editor and fill in your project-specific values
 before calling `add`.
+
+**`--pack NAME` promotes that pack's config keys.** A pack's keys ship under a
+`<key>_pack_<name>` suffix so they stay inert for a project that never installs the pack — the
+generator reads `config.layers`, never `config.layers_pack_clean_architecture`. `--pack` renames
+them to their live form and merges them in, which is otherwise a hand-edit.
+
+It is **additive and never clobbers**: a top-level key your config already sets wins and is
+reported as kept, so it is also how you adopt a pack in a config written before that pack existed —
+not only a fresh-project step. A pack that needs no config keys of its own (an idiom pack reuses
+the base pack's) is a clean no-op; an unknown pack name fails loudly.
+
+Plain `init` — no `--pack` — leaves the template byte-identical, so a core-only project carries no
+pack keys at all.
 
 **gitignore is managed for you.** `init` (and every `add`/`remove`/`update`) maintains a delimited
 block in your target's `.gitignore`:
@@ -50,15 +64,27 @@ target (run `init` first).
 ./ai-feature-builder/aifb.sh add spec-workflow                                    # core group
 ./ai-feature-builder/aifb.sh add explain commit                                   # two individual ids
 ./ai-feature-builder/aifb.sh add spec-workflow --target /my/project
-./ai-feature-builder/aifb.sh add backend rules-backend --pack clean-architecture  # pack groups
-./ai-feature-builder/aifb.sh add check-arch --pack clean-architecture             # single pack item
+./ai-feature-builder/aifb.sh add rules-layers skills-scaffold --pack clean-architecture  # pack groups
+./ai-feature-builder/aifb.sh add check-arch --pack clean-architecture                    # single pack item
+./ai-feature-builder/aifb.sh add idioms --pack clean-arch-python-fastapi                 # idiom pack
 ```
 
 Without `--pack`, `add` resolves ids against the **core manifest** (`manifest.json`) and never
-touches `examples/`. With `--pack <name>`, it resolves against
-`examples/<name>/manifest.json` instead. Groups and individual ids can be mixed freely; running
+touches `packs/`. With `--pack <name>`, it resolves against
+`packs/<name>/manifest.json` instead. Groups and individual ids can be mixed freely; running
 `add` on an already-installed item overwrites the managed files with fresh generated output —
 idempotent.
+
+Two consequences of that resolution rule, both easy to trip over:
+
+- **One `--pack` per invocation.** `--pack` names the single manifest every positional argument is
+  resolved against, so installing two packs means running `add` twice. A pack name passed as a
+  positional (`add clean-architecture`, or a second pack name after `--pack P`) is looked up as a
+  group id of the selected manifest and fails with `unknown group or id` — the error suggests the
+  `--pack` form and lists that pack's groups.
+- **Groups are listed explicitly — there is no `all`.** To install everything a pack ships, name its
+  groups: `add rules-layers skills-scaffold arch-check --pack clean-architecture`. The group lists
+  per pack are in [§ Pack groups](#pack-groups) below and in each pack's `README.md`.
 
 **Script items.** The `spec-workflow` group also contains two items of type `script` —
 `run-spec` and `junit-to-md`. They are not generated: the installer copies them **verbatim**
@@ -84,7 +110,7 @@ ledger records where each item came from; `remove` looks it up automatically.
 ```bash
 ./ai-feature-builder/aifb.sh remove trello
 ./ai-feature-builder/aifb.sh remove trello-card trello-archive
-./ai-feature-builder/aifb.sh remove backend          # removes pack items via ledger
+./ai-feature-builder/aifb.sh remove rules-layers     # removes pack items via ledger
 ```
 
 ---
@@ -116,6 +142,18 @@ and replayed automatically.
 ```
 
 `update` is idempotent — safe to run multiple times.
+
+**Migrating a target across a builder change.** Two things can go wrong when the upstream sources
+moved under an existing install, and `update` handles both without ever needing `purge` (which would
+also delete your config):
+
+| Situation | What `update` does | What you do |
+|---|---|---|
+| An id was **renamed or dropped** upstream (an *orphan*: its generated files are still on disk and still auto-loading, but nothing can regenerate them) | Regenerates everything else, then names each orphan. Exit code stays 0 | `aifb.sh remove <orphan-id>` — `remove` falls back to the ledger for ids no manifest knows |
+| The new version needs a **config key you do not have yet** (e.g. `layers` after a pack starts targeting layer directories) | Regenerates every item it can, names each one it could not (`FAILED <id> — Missing config key …`), leaves their previous content in place. **Exits 1** | Add the key to `ai-feature-builder.config.json` and re-run `update` |
+
+Both are reported, never silent. `add`, by contrast, stays strictly fail-loud: the first bad id or
+missing key aborts the command.
 
 ---
 
@@ -169,18 +207,33 @@ Every install needs these, regardless of which groups are installed.
 
 ### Pack-only keys
 
-These are **not** needed for a core-only install. Add them to `paths` / `api` in your
-`ai-feature-builder.config.json` only when installing a pack whose skills reference the matching placeholder.
+These are **not** needed for a core-only install. Add them to `paths` / `api` / `layers` in your
+`ai-feature-builder.config.json` only when installing a pack whose skills or rules reference the
+matching placeholder.
 
 | Key | Placeholder | Needed by | Meaning |
 |-----|-------------|-----------|---------|
-| `paths.backend_src` | `{{backend_src}}` | `clean-architecture` | Backend source root relative to the target repo |
-| `paths.frontend_src` | `{{frontend_src}}` | `clean-architecture` | Frontend source root relative to the target repo |
-| `api.prefix` | `{{api_prefix}}` | `clean-architecture` | HTTP API route prefix |
+| `paths.backend_src` | `{{backend_src}}` | `clean-arch-python-fastapi` | Backend source root relative to the target repo |
+| `paths.frontend_src` | `{{frontend_src}}` | — (available to packs) | Frontend source root relative to the target repo |
+| `api.prefix` | `{{api_prefix}}` | `clean-architecture` (`add-endpoint`) | HTTP API route prefix |
+| `layers.domain` | `{{domain_dir}}` | `clean-architecture` | Directory that **is** the domain layer |
+| `layers.application` | `{{application_dir}}` | `clean-architecture` | Directory that **is** the application layer |
+| `layers.infrastructure` | `{{infrastructure_dir}}` | `clean-architecture` | Directory that **is** the infrastructure layer |
+| `layers.presentation` | `{{presentation_dir}}` | `clean-architecture` | Directory that **is** the presentation layer |
+| `layers.composition` | `{{composition_dir}}` | `clean-architecture` | Composition root — the one place concretes are wired |
+| `layers.tests` | `{{tests_dir}}` | `clean-architecture` | Test root for the layered module |
+
+`layers.*` values are paths **from the repo root**, not relative to `backend_src` — that is what
+lets a frontend-only or single-module project use a layered pack. A rule's globs are baked at
+**generate time**, so a `layers` value pointing at a directory you do not have produces a rule that
+never loads, silently. Point each key at a directory that exists.
+
+`frontend_layers` (same keys, a layered frontend) is **runtime-only**: the `check-arch` skill reads
+it from the config directly, like `scopes`. It has no placeholder, and rules never see it.
 
 The shipped `ai-feature-builder.config.example.json` is a **core-only** config. The pack-only keys appear in
-`//pack:clean-architecture` comment blocks — copy the key/value pairs into the main `paths` and
-`api` objects when you install that pack.
+`//pack:…` comment blocks — copy the key/value pairs into the main `paths` / `api` / `layers` /
+`frontend_layers` objects when you install that pack.
 
 Full schema and placeholder contract: [`docs/00-conventions.md`](00-conventions.md).
 
@@ -197,12 +250,21 @@ Full schema and placeholder contract: [`docs/00-conventions.md`](00-conventions.
 | `spec-workflow` | `analysis`, `spec`, `implement`, `cleanup` |
 | `trello` | `trello-card`, `trello-archive` |
 
-### Pack groups (`--pack clean-architecture`)
+### Pack groups
+
+`--pack clean-architecture` — stack-agnostic layer invariants, topology from `layers`:
 
 | Group | Item ids |
 |-------|----------|
-| `backend` | `add-endpoint`, `add-entity`, `add-usecase`, `add-provider`, `check-arch` |
-| `rules-backend` | `domain-layer`, `application-layer`, `infrastructure-layer`, `api-layer`, `config-di`, `dtos`, `testing` |
+| `rules-layers` | `dependency-rule`, `domain-layer`, `application-layer`, `infrastructure-layer`, `presentation-layer`, `boundary-dtos`, `testing` |
+| `skills-scaffold` | `add-entity`, `add-usecase`, `add-adapter`, `add-endpoint` |
+| `arch-check` | `check-arch` |
+
+`--pack clean-arch-python-fastapi` — the idioms that pack deliberately omits:
+
+| Group | Item ids |
+|-------|----------|
+| `idioms` | `idioms-python-fastapi` |
 
 ---
 

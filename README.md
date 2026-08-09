@@ -27,6 +27,8 @@ git clone https://github.com/your-org/ai-feature-builder.git ~/tools/ai-feature-
 
 # 2. Create your target config
 #    Creates ai-feature-builder.config.json IN YOUR TARGET PROJECT — customize it in step 3
+#    Installing an architecture pack? Add --pack <name> to promote that pack's config keys
+#    (they ship suffixed and inert, so a core-only project never carries them)
 ~/tools/ai-feature-builder/aifb.sh init --target /path/to/your-project
 
 # 3. Edit ai-feature-builder.config.json to match your project layout
@@ -40,7 +42,10 @@ git clone https://github.com/your-org/ai-feature-builder.git ~/tools/ai-feature-
 ~/tools/ai-feature-builder/aifb.sh add spec-workflow --target /path/to/your-project
 
 # 5. (Optional) Install an architecture pack
-~/tools/ai-feature-builder/aifb.sh add backend rules-backend --pack clean-architecture --target /path/to/your-project
+~/tools/ai-feature-builder/aifb.sh add rules-layers skills-scaffold arch-check --pack clean-architecture --target /path/to/your-project
+
+# 6. (Optional) Add the idioms for your stack — greenfield code, or layers with no example yet
+~/tools/ai-feature-builder/aifb.sh add idioms --pack clean-arch-python-fastapi --target /path/to/your-project
 ```
 
 After step 4 your project's `.claude/` and `.cursor/` trees contain ready-to-use skills and rules,
@@ -72,18 +77,28 @@ your project follows the matching pattern.
 
 | Pack | Group | Items |
 |------|-------|-------|
-| `clean-architecture` | `backend` | `add-endpoint`, `add-entity`, `add-usecase`, `add-provider`, `check-arch` |
-| `clean-architecture` | `rules-backend` | `domain-layer`, `application-layer`, `infrastructure-layer`, `api-layer`, `config-di`, `dtos`, `testing` |
+| `clean-architecture` | `rules-layers` | `dependency-rule`, `domain-layer`, `application-layer`, `infrastructure-layer`, `presentation-layer`, `boundary-dtos`, `testing` |
+| `clean-architecture` | `skills-scaffold` | `add-entity`, `add-usecase`, `add-adapter`, `add-endpoint` |
+| `clean-architecture` | `arch-check` | `check-arch` |
+| `clean-arch-python-fastapi` | `idioms` | `idioms-python-fastapi` |
 
-Install with `--pack <name>`: `aifb.sh add backend rules-backend --pack clean-architecture`.
-See [`examples/clean-architecture/README.md`](examples/clean-architecture/README.md) for a full
-walkthrough and a checklist for authoring your own pack.
+Install with `--pack <name>`:
+`aifb.sh add rules-layers skills-scaffold arch-check --pack clean-architecture`.
+
+`clean-architecture` is **stack-agnostic**: it states the invariants of a layered architecture and
+takes its topology from your `layers` config map, so it installs on a project in any language. It
+ships no code snippets. The *how* — how immutability, injection, and error mapping are written in a
+given stack — lives in an **idiom pack** (`clean-arch-python-fastapi`), which is optional and matters
+mainly for greenfield code, where the skills' "read a sibling first" step has no sibling to read.
+
+See [`packs/clean-architecture/README.md`](packs/clean-architecture/README.md) for the required
+directory layout and a checklist for authoring your own pack.
 
 ## Commands
 
 | Command | Action |
 |---------|--------|
-| `aifb.sh init` | Copy `ai-feature-builder.config.example.json` → `ai-feature-builder.config.json` in the target |
+| `aifb.sh init [--pack <name>]` | Copy `ai-feature-builder.config.example.json` → `ai-feature-builder.config.json` in the target. With `--pack`, also promote that pack's suffixed config blocks to live top-level keys (additive, never clobbering) |
 | `aifb.sh add <group\|id> … [--pack <name>]` | Generate and copy chosen skills/rules into the target |
 | `aifb.sh remove <group\|id> …` | Delete only the builder-managed files for the given ids |
 | `aifb.sh list` | Print installed items from the ledger |
@@ -97,8 +112,8 @@ All commands accept `--target DIR` (default: current directory). Full reference:
 ```
 src/skills/<id>/skill.md               ─┐
 src/rules/<id>/rule.md                 ─┤
-examples/<pack>/skills/<id>/skill.md   ─┤─► generate.mjs ─► .claude/ + .cursor/
-examples/<pack>/rules/<id>/rule.md     ─┘
+packs/<pack>/skills/<id>/skill.md   ─┤─► generate.mjs ─► .claude/ + .cursor/
+packs/<pack>/rules/<id>/rule.md     ─┘
 ai-feature-builder.config.json
 
 scripts/run-spec.sh, scripts/junit-to-md.py ──(verbatim copy)──► scripts/ai-feature-builder/
@@ -123,7 +138,8 @@ the file untouched. Set `git.commit_generated: true` to drop that block. See
 | [docs/00-conventions.md](docs/00-conventions.md) | Placeholder contract, config schema, canonical file format, banned-token list |
 | [docs/10-usage.md](docs/10-usage.md) | Full command reference, config key guide, group→skill map |
 | [docs/20-flow-examples.md](docs/20-flow-examples.md) | Worked end-to-end install and update flows |
-| [examples/clean-architecture/README.md](examples/clean-architecture/README.md) | Pack-authoring walkthrough: layout, manifest contract, how to build your own pack |
+| [packs/clean-architecture/README.md](packs/clean-architecture/README.md) | Pack-authoring walkthrough: required layout, manifest contract, how to build your own pack |
+| [packs/clean-arch-python-fastapi/README.md](packs/clean-arch-python-fastapi/README.md) | Idiom-pack walkthrough: what belongs in one, and how to write one for another stack |
 
 ## Testing / CI
 

@@ -1,0 +1,24 @@
+{
+  "$schema": "../../manifest.schema.json",
+  "version": 3,
+  "description": "Clean Architecture pack — stack-agnostic layer invariants. Ships 4 scaffolding skills, 1 compliance-check skill, and 7 layer rules that state WHAT must hold, never HOW a given language expresses it. Layer topology comes from the config `layers` map, so the rules target any layout. For the HOW, install a companion idiom pack (e.g. `add idioms --pack clean-arch-python-fastapi`). Same schema and canonical format as the core manifest; item `src` paths are relative to this pack root (packs/clean-architecture/). Install with `add <group|id> --pack clean-architecture`.",
+  "groups": {
+    "skills-scaffold": ["add-endpoint", "add-entity", "add-adapter", "add-usecase"],
+    "arch-check": ["check-arch"],
+    "rules-layers": ["dependency-rule", "domain-layer", "application-layer", "infrastructure-layer", "presentation-layer", "boundary-dtos", "testing"]
+  },
+  "items": {
+    "add-endpoint": { "type": "skill", "src": "skills/add-endpoint/skill.md", "agents": ["claude", "cursor"] },
+    "add-entity": { "type": "skill", "src": "skills/add-entity/skill.md", "agents": ["claude", "cursor"] },
+    "add-adapter": { "type": "skill", "src": "skills/add-adapter/skill.md", "agents": ["claude", "cursor"] },
+    "add-usecase": { "type": "skill", "src": "skills/add-usecase/skill.md", "agents": ["claude", "cursor"] },
+    "check-arch": { "type": "skill", "src": "skills/check-arch/skill.md", "agents": ["claude", "cursor"] },
+    "dependency-rule": { "type": "rule", "src": "rules/dependency-rule/rule.md", "agents": ["claude", "cursor"] },
+    "domain-layer": { "type": "rule", "src": "rules/domain-layer/rule.md", "agents": ["claude", "cursor"] },
+    "application-layer": { "type": "rule", "src": "rules/application-layer/rule.md", "agents": ["claude", "cursor"] },
+    "infrastructure-layer": { "type": "rule", "src": "rules/infrastructure-layer/rule.md", "agents": ["claude", "cursor"] },
+    "presentation-layer": { "type": "rule", "src": "rules/presentation-layer/rule.md", "agents": ["claude", "cursor"] },
+    "boundary-dtos": { "type": "rule", "src": "rules/boundary-dtos/rule.md", "agents": ["claude", "cursor"] },
+    "testing": { "type": "rule", "src": "rules/testing/rule.md", "agents": ["claude", "cursor"] }
+  }
+}

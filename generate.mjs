@@ -21,6 +21,14 @@ const RESOLVERS = {
   api_prefix: (c) => c.api?.prefix,
   trello_board: (c) => c.trello?.board,
   trello_prefix: (c) => c.trello?.prefix,
+  // Layer topology (pack-only). Paths from the repo root, NOT relative to backend_src —
+  // that is what lets a frontend-only or single-module target use a layered pack at all.
+  domain_dir: (c) => c.layers?.domain,
+  application_dir: (c) => c.layers?.application,
+  infrastructure_dir: (c) => c.layers?.infrastructure,
+  presentation_dir: (c) => c.layers?.presentation,
+  composition_dir: (c) => c.layers?.composition,
+  tests_dir: (c) => c.layers?.tests,
 };
 
 const PLACEHOLDER_RE = /\{\{([^}]*)\}\}/g;

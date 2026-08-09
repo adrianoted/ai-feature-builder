@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "ai-feature-builder manifest",
-  "description": "Schema shared by the core manifest (manifest.json) and every pack manifest (examples/<name>/manifest.json). The only semantic difference between the two is outside the schema: pack item `src` paths resolve against the pack root instead of the builder root.",
+  "description": "Schema shared by the core manifest (manifest.json) and every pack manifest (packs/<name>/manifest.json). The only semantic difference between the two is outside the schema: pack item `src` paths resolve against the pack root instead of the builder root.",
   "type": "object",
   "required": ["version", "groups", "items"],
   "additionalProperties": false,

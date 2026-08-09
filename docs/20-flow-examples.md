@@ -69,8 +69,8 @@ Inside each `SKILL.md`, placeholder values are already resolved:
 
 ## Flow 2 — Install the clean-architecture pack
 
-You have a project following Clean Architecture. You want the backend skills and backend layer
-rules for both Claude and Cursor.
+You have a layered project — in any language — and you want the layer rules, the scaffolding
+skills, and the compliance check for both Claude and Cursor.
 
 ### 1. Init and configure
 
@@ -78,43 +78,50 @@ rules for both Claude and Cursor.
 ~/tools/ai-feature-builder/aifb.sh init --target ~/projects/my-app
 ```
 
-Edit `ai-feature-builder.config.json`. Add the core-required keys plus the pack-only paths for the
+Edit `ai-feature-builder.config.json`. Add the core-required keys plus the `layers` map for the
 `clean-architecture` pack (copy from the `//pack:clean-architecture` blocks in the example config):
 
 ```json
 {
   "prefix": "ca-",
   "agents": ["claude", "cursor"],
-  "paths": {
-    "spec_dir": "docs/implementation",
-    "backend_src": "app",
-    "frontend_src": "web"
-  },
+  "paths": { "spec_dir": "docs/implementation" },
   "git": { "base_branch": "main" },
   "api": { "prefix": "/api/v2" },
+  "layers": {
+    "domain":         "app/domain",
+    "application":    "app/usecases",
+    "infrastructure": "app/adapters",
+    "presentation":   "app/http",
+    "composition":    "app/wiring",
+    "tests":          "app/tests"
+  },
   "trello": { "board": "Engineering", "prefix": "ENG" }
 }
 ```
 
-`backend_src`, `frontend_src`, and `api.prefix` are needed because the pack skills reference them
-via `{{backend_src}}`, `{{frontend_src}}`, and `{{api_prefix}}`.
+The directory names are **yours** — the pack only needs the mapping. Values are paths from the repo
+root, not relative to a source root. All six keys are required: a rule's globs are baked at generate
+time, so generation fails loudly on a missing key rather than emitting a rule that matches nothing.
+`api.prefix` is used by `add-endpoint` alone.
 
-### 2. Install backend skills and rules
+### 2. Install the pack
 
 ```bash
-~/tools/ai-feature-builder/aifb.sh add backend rules-backend --pack clean-architecture --target ~/projects/my-app
-# add: add-endpoint          (2 file(s))
-# add: add-entity            (2 file(s))
-# add: add-usecase           (2 file(s))
-# add: add-provider          (2 file(s))
-# add: check-arch            (2 file(s))
+~/tools/ai-feature-builder/aifb.sh add rules-layers skills-scaffold arch-check \
+    --pack clean-architecture --target ~/projects/my-app
+# add: dependency-rule       (2 file(s))
 # add: domain-layer          (2 file(s))
 # add: application-layer     (2 file(s))
 # add: infrastructure-layer  (2 file(s))
-# add: api-layer             (2 file(s))
-# add: config-di             (2 file(s))
-# add: dtos                  (2 file(s))
+# add: presentation-layer    (2 file(s))
+# add: boundary-dtos         (2 file(s))
 # add: testing               (2 file(s))
+# add: add-entity            (2 file(s))
+# add: add-usecase           (2 file(s))
+# add: add-adapter           (2 file(s))
+# add: add-endpoint          (2 file(s))
+# add: check-arch            (2 file(s))
 ```
 
 ### 3. Output files
@@ -125,16 +132,16 @@ my-app/
 │   ├── skills/
 │   │   ├── ca-add-endpoint/SKILL.md
 │   │   ├── ca-add-entity/SKILL.md
+│   │   ├── ca-add-adapter/SKILL.md
 │   │   ├── ca-add-usecase/SKILL.md
-│   │   ├── ca-add-provider/SKILL.md
 │   │   └── ca-check-arch/SKILL.md
 │   └── rules/
+│       ├── dependency-rule.md
 │       ├── domain-layer.md
 │       ├── application-layer.md
 │       ├── infrastructure-layer.md
-│       ├── api-layer.md
-│       ├── config-di.md
-│       ├── dtos.md
+│       ├── presentation-layer.md
+│       ├── boundary-dtos.md
 │       └── testing.md
 ├── .cursor/
 │   ├── skills/
@@ -147,19 +154,37 @@ my-app/
     └── installed.json
 ```
 
-Inside every generated file, `{{backend_src}}` resolves to `app` and `{{api_prefix}}` resolves to
+Inside every generated file, `{{domain_dir}}` resolves to `app/domain` and `{{api_prefix}}` to
 `/api/v2`. No hardcoded paths remain.
 
-### 4. Verify the install list
+### 4. Verify the rules actually load
+
+The one failure mode worth checking by hand: a glob that matches nothing produces a rule that never
+fires, and nothing reports it. Open a file under each configured layer and confirm the matching rule
+comes into context. If it does not, the `layers` value is pointing at the wrong directory.
 
 ```bash
 ~/tools/ai-feature-builder/aifb.sh list --target ~/projects/my-app
 # add-endpoint       skill  clean-architecture  2 file(s)
 # add-entity         skill  clean-architecture  2 file(s)
-# add-provider       skill  clean-architecture  2 file(s)
+# add-adapter        skill  clean-architecture  2 file(s)
 # add-usecase        skill  clean-architecture  2 file(s)
 # check-arch         skill  clean-architecture  2 file(s)
 ```
+
+### 5. Greenfield? Add the idioms for your stack
+
+The skills all start with "read a sibling in this layer first" — that is what makes them
+stack-agnostic. On an empty layer there is no sibling, so install the idiom pack matching your
+stack; it supplies the syntax and nothing else:
+
+```bash
+~/tools/ai-feature-builder/aifb.sh add idioms --pack clean-arch-python-fastapi --target ~/projects/my-app
+# add: idioms-python-fastapi  (2 file(s))
+```
+
+It needs `paths.backend_src` (its glob) and `layers.composition` (named in its wiring section).
+A sibling file always wins over it.
 
 ---
 

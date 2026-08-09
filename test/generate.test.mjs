@@ -28,6 +28,14 @@ const CONFIG = {
   prefix: 'ai-fb-',
   agents: ['claude', 'cursor'],
   paths: { backend_src: 'src/backend', frontend_src: 'src/frontend', spec_dir: 'docs/implementation' },
+  layers: {
+    domain: 'src/backend/core/domain',
+    application: 'src/backend/core/application',
+    infrastructure: 'src/backend/infrastructure',
+    presentation: 'src/backend/api',
+    composition: 'src/backend/config',
+    tests: 'src/backend/tests',
+  },
   git: { base_branch: 'main' },
   api: { prefix: '/api' },
   trello: { board: 'Development', prefix: 'TASK' },
@@ -137,18 +145,18 @@ test('parseCanonical splits frontmatter (scalars + block list) from body', () =>
 });
 
 // --- Pack sources: the same unchanged generator must emit correct output for a pattern-specific
-//     pack read from examples/clean-architecture/. ---
+//     pack read from packs/clean-architecture/. ---
 
 const PACK_SKILL = readFileSync(
-  new URL('../examples/clean-architecture/skills/add-endpoint/skill.md', import.meta.url),
+  new URL('../packs/clean-architecture/skills/add-endpoint/skill.md', import.meta.url),
   'utf8',
 );
 const PACK_RULE = readFileSync(
-  new URL('../examples/clean-architecture/rules/domain-layer/rule.md', import.meta.url),
+  new URL('../packs/clean-architecture/rules/domain-layer/rule.md', import.meta.url),
   'utf8',
 );
 
-test('Pack skill (clean-architecture/add-endpoint): read from examples/ + resolved Claude/Cursor output', () => {
+test('Pack skill (clean-architecture/add-endpoint): read from packs/ + resolved Claude/Cursor output', () => {
   const arts = generate(PACK_SKILL, CONFIG, 'skill');
   const { frontmatter: fm } = parseCanonical(PACK_SKILL);
 
@@ -171,11 +179,12 @@ test('Pack skill (clean-architecture/add-endpoint): read from examples/ + resolv
 
   // Every {{placeholder}} in the pack source resolves through the unchanged generator.
   for (const a of arts) assert.ok(!/\{\{[^}]*\}\}/.test(a.contents), `residual placeholder in ${a.path}`);
-  assert.match(claudeArt.contents, /POST \/api\/agents\/\{id\}\/run/); // {{api_prefix}} resolved
-  assert.match(claudeArt.contents, /src\/backend\/core\/domain/); // {{backend_src}} resolved
+  assert.match(claudeArt.contents, /POST \/api\/orders/); // {{api_prefix}} resolved
+  assert.match(claudeArt.contents, /src\/backend\/core\/domain/); // {{domain_dir}} resolved
+  assert.match(claudeArt.contents, /src\/backend\/config/); // {{composition_dir}} resolved
 });
 
-test('Pack rule (clean-architecture/domain-layer): read from examples/ + translated Claude/Cursor frontmatter', () => {
+test('Pack rule (clean-architecture/domain-layer): read from packs/ + translated Claude/Cursor frontmatter', () => {
   const arts = generate(PACK_RULE, CONFIG, 'rule');
   const { frontmatter: fm, body } = parseCanonical(PACK_RULE);
   const resolvedBody = substitute(body, CONFIG); // this rule's body carries no placeholders
@@ -195,4 +204,31 @@ test('Pack rule (clean-architecture/domain-layer): read from examples/ + transla
       `---\ndescription: ${fm.description}\nglobs: src/backend/core/domain/**\nalwaysApply: false\n---\n\n${resolvedBody}`,
     ),
   );
+});
+
+test('Layer rule under a config with no `layers` map fails loudly (no partial output)', () => {
+  const { layers, ...noLayers } = CONFIG;
+  assert.throws(() => generate(PACK_RULE, noLayers, 'rule'), /Missing config key/);
+});
+
+// --- Idiom pack: a second pack root, one rule with a pack-unique id and a coarse glob, so it
+//     never collides with a base-pack filename and loads alongside the layer rules. ---
+
+const IDIOM_RULE = readFileSync(
+  new URL('../packs/clean-arch-python-fastapi/rules/idioms-python-fastapi/rule.md', import.meta.url),
+  'utf8',
+);
+
+test('Idiom pack rule (clean-arch-python-fastapi): pack-unique filename + coarse glob', () => {
+  const arts = generate(IDIOM_RULE, CONFIG, 'rule');
+
+  const claudeArt = find(arts, '.claude/rules/');
+  assert.equal(claudeArt.path, '.claude/rules/idioms-python-fastapi.md');
+  assert.match(claudeArt.contents, /^paths:\n {2}- "src\/backend\/\*\*"$/m);
+
+  const cursorArt = find(arts, '.cursor/rules/');
+  assert.equal(cursorArt.path, '.cursor/rules/idioms-python-fastapi.mdc');
+  assert.match(cursorArt.contents, /^globs: src\/backend\/\*\*$/m);
+
+  for (const a of arts) assert.ok(!/\{\{[^}]*\}\}/.test(a.contents), `residual placeholder in ${a.path}`);
 });

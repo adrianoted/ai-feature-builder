@@ -2,7 +2,7 @@
 #
 # The core (src/) ships only architecture-agnostic skills and scripts. None of these
 # terms may appear in canonical core sources — they belong to pattern-specific packs
-# (examples/clean-architecture/). test/e2e.sh scans src/ against this list; any hit
+# (packs/clean-architecture/). test/e2e.sh scans src/ against this list; any hit
 # fails the acceptance gate, proving the core stayed pattern-neutral.
 #
 # One marker per line. Blank lines and '#' comments are ignored. Each marker is matched
@@ -19,3 +19,12 @@ presentation
 {{backend_src}}
 {{frontend_src}}
 {{api_prefix}}
+
+# Pack-only layer-topology placeholders (config `layers`). A layered architecture is a
+# pattern, not a baseline: the core never names a layer directory.
+{{domain_dir}}
+{{application_dir}}
+{{infrastructure_dir}}
+{{presentation_dir}}
+{{composition_dir}}
+{{tests_dir}}

@@ -22,10 +22,27 @@
     "ui": "src/ui"
   },
 
-  "//pack:clean-architecture": "The keys below are consumed ONLY by the opt-in 'clean-architecture' example pack (aifb.sh add <group> --pack clean-architecture). A core-only install never needs them. To install that pack, merge these keys into top-level 'paths', 'api', and 'verify' objects.",
+  "//pack:clean-architecture": "The keys below are consumed ONLY by the opt-in layered packs (aifb.sh add <group> --pack clean-architecture, and the optional idiom packs). A core-only install never needs them, which is why they carry the '_pack_clean_architecture' suffix: the generator reads 'layers', never 'layers_pack_clean_architecture', so they sit here inert. To activate them run 'aifb.sh init --pack clean-architecture --target DIR' — it strips the suffix, merges each block into the matching top-level object, and removes this comment. It never overwrites a value your config already sets, so it is also how you adopt the pack later. Merging by hand works too; the command exists because doing it by hand is where the placeholder values below get left in place.",
+  "//layers": "Required by the clean-architecture pack. THE VALUES BELOW ARE PLACEHOLDERS, NOT DEFAULTS — every project names its layers differently, so no shipped value can be right for yours. Replace each CHANGE-ME with the directory that IS that layer in your project. Paths are FROM THE REPO ROOT, not relative to backend_src — that is what lets a frontend-only or single-module project use the pack, and what lets 'tests' sit at the root while the rest lives under a source dir. The layer rules load only for files under these paths, so a path that does not exist yields a rule that installs and never fires; 'aifb.sh add'/'update' report any layers path missing from the target. 'composition' is the composition root (the one place concrete classes are constructed and wired).",
+  "layers_pack_clean_architecture": {
+    "domain": "CHANGE-ME/domain",
+    "application": "CHANGE-ME/application",
+    "infrastructure": "CHANGE-ME/infrastructure",
+    "presentation": "CHANGE-ME/presentation",
+    "composition": "CHANGE-ME/composition",
+    "tests": "CHANGE-ME/tests"
+  },
+  "//frontend_layers": "Optional. Second layers map for a target whose frontend is layered too. Read at RUN TIME by the check-arch skill (like 'scopes' — no placeholder, no generator step), so it scans both sides with one engine. Same keys as 'layers', same CHANGE-ME rule; omit any layer the frontend does not have. Merge as top-level 'frontend_layers'. Skip it entirely unless the frontend really is layered — a component tree with a shared/ folder is not.",
+  "frontend_layers_pack_clean_architecture": {
+    "domain": "CHANGE-ME/domain",
+    "application": "CHANGE-ME/application",
+    "infrastructure": "CHANGE-ME/infrastructure",
+    "presentation": "CHANGE-ME/presentation",
+    "composition": "CHANGE-ME/composition"
+  },
   "paths_pack_clean_architecture": {
     "backend_src": "src/backend",
-    "frontend_src": "src/frontend"
+    "frontend_src": "web/ui"
   },
   "api_pack_clean_architecture": {
     "prefix": "/api"
