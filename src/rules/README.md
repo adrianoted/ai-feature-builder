@@ -10,9 +10,9 @@ The rule **engine** is fully supported: the generator, the manifest schema, and 
 all handle `type: "rule"` items exactly as before. Rules simply live in **packs** now.
 
 For a worked example of authoring rules — canonical `rule.md` format, `path-globs`, and the
-`rules-backend` group — see the Clean Architecture pack:
+`rules-layers` group — see the Clean Architecture pack:
 
-    examples/clean-architecture/rules/
+    packs/clean-architecture/rules/
 
 To ship an agnostic core rule in the future, add its `src/rules/<id>/rule.md` here and register
 it in the core `manifest.json`.

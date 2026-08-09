@@ -5,13 +5,13 @@ follows. Nothing here changes without bumping `manifest.json` `version`.
 
 ## 1. Placeholder set (frozen)
 
-Canonical sources (`src/skills/<id>/skill.md`, `src/rules/<id>/rule.md`, `examples/<pack>/…`) and
+Canonical sources (`src/skills/<id>/skill.md`, `src/rules/<id>/rule.md`, `packs/<pack>/…`) and
 extracted scripts contain **neutral placeholders**. The generator resolves each one from the target's
 `ai-feature-builder.config.json` at install time. No other placeholder tokens are allowed — a token outside this set
 is a bug and is rejected by `check.sh`.
 
 Placeholders are split into two classes. **Core-used** placeholders may appear anywhere (core `src/`
-and packs). **Pack-only** placeholders may appear **only** in `examples/<pack>/` sources — never under
+and packs). **Pack-only** placeholders may appear **only** in `packs/<pack>/` sources — never under
 `src/` — because they encode assumptions (a backend/frontend split, an HTTP API) that the agnostic core
 does not make. This split is **true by construction**: the core skills and scripts carry
 none of the pack-only placeholders, so their config keys are optional for a core-only install.
@@ -26,13 +26,27 @@ none of the pack-only placeholders, so their config keys are optional for a core
 | `{{trello_board}}`  | `trello.board`           | Trello board name for card/archive skills           | `Development`          |
 | `{{trello_prefix}}` | `trello.prefix`          | Ticket-id prefix in card titles — no trailing separator; skills render `{{trello_prefix}}-<n>` | `TASK`                 |
 
-**Pack-only placeholders** (may appear **only** in `examples/<pack>/` — banned under `src/`):
+**Pack-only placeholders** (may appear **only** in `packs/<pack>/` — banned under `src/`):
 
 | Placeholder         | `ai-feature-builder.config.json` key   | Meaning                                             | Example resolved value |
 | ------------------- | ------------------------ | --------------------------------------------------- | ---------------------- |
 | `{{backend_src}}`   | `paths.backend_src`      | Backend source root (relative to target repo)       | `src/backend`          |
-| `{{frontend_src}}`  | `paths.frontend_src`     | Frontend source root (relative to target repo)      | `src/frontend`         |
+| `{{frontend_src}}`  | `paths.frontend_src`     | Frontend source root (relative to target repo)      | `web/ui`               |
 | `{{api_prefix}}`    | `api.prefix`             | HTTP API route prefix                               | `/api`                 |
+| `{{domain_dir}}`        | `layers.domain`         | Directory that **is** the domain layer          | `src/backend/core/domain`      |
+| `{{application_dir}}`   | `layers.application`    | Directory that **is** the application layer     | `src/backend/core/application` |
+| `{{infrastructure_dir}}`| `layers.infrastructure` | Directory that **is** the infrastructure layer  | `src/backend/infrastructure`   |
+| `{{presentation_dir}}`  | `layers.presentation`   | Directory that **is** the presentation layer    | `src/backend/api`              |
+| `{{composition_dir}}`   | `layers.composition`    | Composition root — where concretes are wired    | `src/backend/config`           |
+| `{{tests_dir}}`         | `layers.tests`          | Test root for the layered module                | `src/backend/tests`            |
+
+**Layer topology (`layers.*`) — paths from the repo root**
+
+The six `layers.*` values are paths **from the repo root**, never relative to `backend_src`. That is
+deliberate: it is what lets a frontend-only, single-module, or non-`src/` project use a layered pack
+at all. A pack targets a layer with `{{domain_dir}}/**`, so the target's directory names are its own
+business — only the *mapping* is shared. A pack that also wants a coarse "anywhere in the backend"
+glob still uses `{{backend_src}}/**`; the two are independent.
 
 **`scopes` — a core config map (not a substituted placeholder)**
 
@@ -45,9 +59,12 @@ project that defines no `scopes` map still gets `all` + literal-path scoping.
 **Rules for placeholders**
 - Delimiters are exactly `{{` and `}}` with no inner spaces: `{{prefix}}`, never `{{ prefix }}`.
 - A placeholder may appear in frontmatter values and in the body.
-- Pack-only placeholders (`{{backend_src}}`, `{{frontend_src}}`, `{{api_prefix}}`) must never appear
-  under `src/`. The core-purity gate (`test/e2e.sh` + `test/core-purity-markers.txt`) greps `src/`
-  for them (and the frozen Clean-Arch marker terms) and fails on any hit.
+- Pack-only placeholders (`{{backend_src}}`, `{{frontend_src}}`, `{{api_prefix}}`, and the six
+  `layers` tokens) must never appear under `src/`. The core-purity gate (`test/e2e.sh` +
+  `test/core-purity-markers.txt`) greps `src/` for them (and the frozen Clean-Arch marker terms) and
+  fails on any hit. **Adding a pack-only placeholder without adding it to the marker file leaves the
+  gate green while silently allowing that token to leak into `src/` from then on** — update the
+  marker file in the same change that adds the placeholder.
 - After generation, **zero** `{{…}}` tokens may remain in emitted output. The installer fails loudly
   on any residue, and `test/e2e.sh` asserts it end to end.
 
@@ -70,8 +87,13 @@ project that defines no `scopes` map still gets `all` + literal-path scoping.
 **Optional keys**:
 
 - `scopes` — `{ "<name>": "<glob>", … }`, read at runtime by the `inspect` skill (see §1). Absent → only `all` + literal paths.
+- `frontend_layers` — `{ "domain": "<path>", … }`, **pack-only and runtime-only**: the same key set as
+  `layers`, pointing at a layered *frontend*. Read at runtime by the `clean-architecture` pack's
+  `check-arch` skill, which runs one parametric engine over `layers` and again over `frontend_layers`.
+  Like `scopes` it has **no placeholder and no resolver** — rules bake their globs at generate time
+  and therefore target `layers` only. Absent → `check-arch` scans the backend map alone.
 - `git.commit_generated` — boolean, **default `false`**. Read at runtime by `aifb.sh` (like `scopes`, it has no placeholder). When `false`, every `init`/`add`/`remove`/`update` rewrites a delimited `# >>> ai-feature-builder … <<<` block in the target's `.gitignore` that excludes each builder-managed path — the exact files the ledger records (never a shared dir, so a user's own `.claude/rules` / `.cursor/rules` files are untouched), plus `ai-feature-builder.config.json` and `.ai-feature-builder/`. Set `true` to drop the block and commit the generated files instead. Removing an item prunes its lines; emptying the ledger leaves only `ai-feature-builder.config.json` + `.ai-feature-builder/`.
-- `paths.backend_src`, `paths.frontend_src`, `api.prefix` — **pack-only**. Required only when installing a pack whose skills use the matching pack-only placeholder (e.g. `clean-architecture`). A core-only project omits them; `run-spec.sh` resolves them to `""` and skips the stack-specific stages with a logged notice.
+- `paths.backend_src`, `paths.frontend_src`, `api.prefix`, `layers.*` — **pack-only**. Required only when installing a pack whose skills or rules use the matching pack-only placeholder (e.g. `clean-architecture` needs all six `layers` keys; `clean-arch-python-fastapi` needs `paths.backend_src`). A core-only project omits them; `run-spec.sh` resolves `paths.*`/`api.prefix` to `""` and skips the stack-specific stages with a logged notice.
 - `trello.board`, `trello.prefix` — **opt-out, not omit**. A project with no Trello board sets both to
   `""`: `run-spec.sh` then resolves them to `""` and disables its card moves silently, and the
   `trello` group is simply never installed. **Keep the keys.** They stay required at *generation*
@@ -86,7 +108,7 @@ Notes:
   consumed only when their pack is installed.
 - The shipped `ai-feature-builder.config.example.json` is a **core-only** config: `paths` carries only `spec_dir`,
   and the pack-only keys sit in clearly labelled `//pack:clean-architecture` blocks that a user merges
-  into `paths` / `api` only when installing that pack.
+  into `paths` / `api` / `layers` / `frontend_layers` only when installing that pack.
 
 ## 3. Canonical file format
 
@@ -160,14 +182,24 @@ The builder separates **architecture-agnostic** material from **pattern-specific
 
 - **Core** (`src/`, root `manifest.json`) ships only skills/rules that make no assumption about a
   target's architecture: dev-helpers, git, spec-workflow, trello.
-- **Packs** (`examples/<name>/`) are opt-in bundles of skills/rules that *do* assume a specific
-  architecture or pattern. The shipped example is `examples/clean-architecture/` — the five backend
-  Clean-Arch skills and the seven backend layer rules.
+- **Packs** (`packs/<name>/`) are opt-in bundles of skills/rules that *do* assume a specific
+  architecture or pattern. Shipped: `packs/clean-architecture/` — five skills and seven layer rules
+  stating the invariants of a layered architecture, with topology taken from the config `layers`
+  map — and `packs/clean-arch-python-fastapi/`, one rule carrying the Python/FastAPI idioms the base
+  pack deliberately omits.
+
+**Base pack vs idiom pack.** A pattern splits into content that survives a change of language
+(dependency direction, layer responsibilities, boundary types) and content that does not (how
+immutability, injection, or error mapping are written). The first belongs in the base pack as prose;
+the second is **extracted**, not diluted — "make it immutable" without saying how guides no agent
+anywhere. An idiom pack ships **one rule with a pack-unique id** (the id becomes the generated
+filename, so a shared id means one pack silently overwrites the other) and a coarse glob, so it
+loads alongside whichever layer rule matched instead of restating the topology.
 
 ### Pack layout
 
 ```
-examples/<name>/
+packs/<name>/
 ├── manifest.json          # same schema as the core manifest
 ├── skills/<id>/skill.md   # canonical sources, src paths relative to the pack root
 └── rules/<id>/rule.md
@@ -177,26 +209,32 @@ examples/<name>/
 
 A pack manifest is **identical in schema** to the core manifest (`version`, `groups`, `items`).
 The only difference: every item's `src` is resolved against the **pack root**
-(`examples/<name>/`), not the builder root. A pack therefore is just a second source root — the
+(`packs/<name>/`), not the builder root. A pack therefore is just a second source root — the
 generator (`generate.mjs`) is unchanged; only the installer's source resolution differs.
 
 ### Installing a pack
 
 ```
-aifb.sh add <group|id>… --pack <name>   # resolves against examples/<name>/manifest.json
+aifb.sh add <group|id>… --pack <name>   # resolves against packs/<name>/manifest.json
 ```
 
 `--pack` is valid on `add` only. Each installed item records its originating pack in the
 `.ai-feature-builder/installed.json` ledger, so `remove`, `update`, and `list` stay ledger-driven and take **no**
 `--pack` flag: `update` re-resolves every item against its recorded pack, and `list` prints a pack
 column (`core` for core items). Without `--pack`, `add` uses the core manifest and never touches
-`examples/`.
+`packs/`.
 
 ### Placeholders and de-branding
 
 Packs follow the **same** placeholder set (§1) and the **same** banned-token rules (§4). `check.sh`
-scans `examples/` exactly as it scans `src/` (canonical-scan mode keeps `--allow-placeholders`).
+scans `packs/` exactly as it scans `src/` (canonical-scan mode keeps `--allow-placeholders`).
 The precise core-vs-pack classification of each placeholder is finalized in §1: core-used placeholders
 (`{{prefix}}`, `{{spec_dir}}`, `{{base_branch}}`, `{{trello_board}}`, `{{trello_prefix}}`) plus the
 runtime `scopes` map may appear in core; the pack-only placeholders (`{{backend_src}}`,
-`{{frontend_src}}`, `{{api_prefix}}`) appear only under `examples/`.
+`{{frontend_src}}`, `{{api_prefix}}`, and the six `layers` tokens) appear only under `packs/`.
+
+**Rules cannot read config at run time; skills can.** A rule's `path-globs` are resolved at generate
+time, so any topology a rule needs must arrive as a placeholder. A skill is prose the agent executes,
+so it can read a config map directly — `check-arch` reads `layers`/`frontend_layers`, the core
+`inspect` skill reads `scopes`. Put topology that must vary at run time (or that is optional) in a
+skill; put topology that decides *when a rule loads* in a placeholder.

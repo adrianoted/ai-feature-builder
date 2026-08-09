@@ -46,10 +46,10 @@ The system is two independent concerns that share `ai-feature-builder.config.jso
 ### 1. The generate → install pipeline
 
 ```
-src/skills/<id>/skill.md             ─┐
-examples/<pack>/skills/<id>/skill.md ─┤─► generate.mjs ─(per-agent adapter)─► .claude/ + .cursor/
-examples/<pack>/rules/<id>/rule.md   ─┘        ▲
-ai-feature-builder.config.json ─────────────────────────────┘
+src/skills/<id>/skill.md          ─┐
+packs/<pack>/skills/<id>/skill.md ─┤─► generate.mjs ─(per-agent adapter)─► .claude/ + .cursor/
+packs/<pack>/rules/<id>/rule.md   ─┘        ▲
+ai-feature-builder.config.json ─────────────┘
 ```
 
 - **`generate.mjs`** is the pure engine: `parseCanonical` (splits neutral YAML frontmatter from body)
@@ -98,10 +98,24 @@ invariants (they couple files that don't obviously reference each other):
   `aifb.sh` re-rejects any residual `{{…}}` before writing, and `check.sh` scans output in CI.
   Don't add substitution or `{{…}}` tolerance to an adapter.
 - **Core vs packs — enforced, not conventional.** `src/` (core `manifest.json`) is
-  architecture-agnostic. Packs (`examples/<pack>/`) are a *second source root* with the identical
+  architecture-agnostic. Packs (`packs/<pack>/`) are a *second source root* with the identical
   manifest schema and carry pattern-specific skills/rules. **Pack-only** placeholders
-  (`{{backend_src}}`, `{{frontend_src}}`, `{{api_prefix}}`) and Clean-Arch layer names are **banned
+  (`{{backend_src}}`, `{{frontend_src}}`, `{{api_prefix}}`, and the six `layers` tokens
+  `{{domain_dir}}` / `{{application_dir}}` / `{{infrastructure_dir}}` / `{{presentation_dir}}` /
+  `{{composition_dir}}` / `{{tests_dir}}`) and Clean-Arch layer names are **banned
   under `src/`** — `test/e2e.sh` greps `src/` against `test/core-purity-markers.txt` with zero hits.
+  Adding a pack-only placeholder **without** adding it to that marker file leaves the gate green
+  while letting the token leak into `src/` from then on: update both in the same change.
+- **Base pack vs idiom pack.** `packs/clean-architecture/` states layered-architecture *invariants*
+  only — no language, framework, or library name — and takes its topology from the target's `layers`
+  config map, so it installs on any stack. The *idioms* (how immutability, DI, error mapping are
+  written) are extracted, not diluted, into a companion pack such as
+  `packs/clean-arch-python-fastapi/`: one rule, a **pack-unique item id** (the id is the generated
+  filename — a shared id means one pack silently overwrites the other), a coarse glob.
+- **Rules bake globs at generate time; skills read config at run time.** Topology that decides when a
+  rule loads must be a placeholder. Topology that is optional or must vary at run time belongs in a
+  skill (`check-arch` reads `layers`/`frontend_layers`, `inspect` reads `scopes`). A glob that
+  matches nothing fails **silently** — that is the failure mode this split exists to avoid.
   A core-only install works with a config that omits the pack keys.
 - **Core purity has a behavioral complement:** every core group must install cleanly under a config
   that omits `paths.backend_src` / `paths.frontend_src` / `api.prefix`.

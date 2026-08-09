@@ -1,0 +1,11 @@
+{
+  "$schema": "../../manifest.schema.json",
+  "version": 1,
+  "description": "Clean Architecture idiom pack — Python + FastAPI. Tier-3 content only: HOW a Python/FastAPI codebase expresses the invariants stated by the stack-agnostic `clean-architecture` pack. Ships ONE rule with a pack-unique id and a coarse glob, so it never collides with a base-pack filename in the ledger and loads alongside the layer rules. Install with `add idioms --pack clean-arch-python-fastapi` on top of the base pack.",
+  "groups": {
+    "idioms": ["idioms-python-fastapi"]
+  },
+  "items": {
+    "idioms-python-fastapi": { "type": "rule", "src": "rules/idioms-python-fastapi/rule.md", "agents": ["claude", "cursor"] }
+  }
+}

@@ -1,7 +1,7 @@
 {
   "$schema": "./manifest.schema.json",
-  "version": 2,
-  "description": "AI Feature Builder core manifest — architecture-agnostic feature-building skills and scripts. Groups map to member item ids; items map holds per-id metadata. Ids are neutral base names (no project prefix). Items of type 'script' are copied verbatim into <target>/scripts/ai-feature-builder/ (no generation, no agents key); they read ai-feature-builder.config.json at run time. Pattern-specific packs (e.g. Clean Architecture) live under examples/<name>/manifest.json and are installed with `add … --pack <name>`.",
+  "version": 4,
+  "description": "AI Feature Builder core manifest — architecture-agnostic feature-building skills and scripts. Groups map to member item ids; items map holds per-id metadata. Ids are neutral base names (no project prefix). Items of type 'script' are copied verbatim into <target>/scripts/ai-feature-builder/ (no generation, no agents key); they read ai-feature-builder.config.json at run time. Pattern-specific packs (e.g. Clean Architecture) live under packs/<name>/manifest.json and are installed with `add … --pack <name>`.",
   "groups": {
     "dev-helpers": ["explain", "inspect", "update-docs", "qa-platform"],
     "git": ["commit", "merge-request"],
